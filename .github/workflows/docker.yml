@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 env:
-  IMAGE: ghcr.io/mkcfdc/usenetstreamer-rs-public
+  IMAGE: ghcr.io/mkcfdc/usenetstreamer-rs
   DOCKER_BUILD_RECORD_UPLOAD: "false"
   # Push only from the release repository, never from pull requests.
   PUBLISH: ${{ github.repository == 'mkcfdc/usenetstreamer-rs-public' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag') }}
