@@ -1,0 +1,11 @@
+/target
+/data
+*.db
+*.db-wal
+*.db-shm
+.env
+httpsCert.json
+indexer-backoff.json
+nntp_servers.json
+*.nzb
+*.log

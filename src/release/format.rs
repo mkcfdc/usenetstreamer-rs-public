@@ -1,0 +1,212 @@
+//! Resolution labels, ranking, and formatted Stremio video cards.
+
+use super::*;
+
+pub(super) fn lowercase(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(s.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
+}
+
+pub fn resolution_label(resolution: &str) -> String {
+    let r = lowercase(resolution);
+    let pretty = if r.contains("4k") || r.contains("2160") {
+        "2160P"
+    } else if r.contains("1080") {
+        "1080P"
+    } else if r.contains("720") {
+        "720P"
+    } else if r.contains("480") {
+        "480P"
+    } else if r.contains("576") {
+        "576P"
+    } else if r == "unknown" {
+        "Unknown"
+    } else {
+        resolution
+    };
+    pretty.to_string()
+}
+
+pub fn resolution_rank(resolution: &str) -> u8 {
+    let r = lowercase(resolution);
+    if r.contains("4k") || r.contains("2160") || r.contains("uhd") {
+        4
+    } else if r.contains("2k") || r.contains("1440") {
+        3
+    } else if r.contains("1080") || r.contains("fhd") {
+        2
+    } else if r.contains("720") || r.contains("hd") {
+        1
+    } else {
+        0
+    }
+}
+
+pub fn resolution_icon(resolution: &str) -> &'static str {
+    let r = lowercase(resolution);
+    if r.contains("4k")
+        || r.contains("2160")
+        || r.contains("uhd")
+        || r.contains("2k")
+        || r.contains("1440")
+    {
+        "🔥 4K UHD"
+    } else if r.contains("1080") || r.contains("fhd") {
+        "🚀 FHD"
+    } else if r.contains("720") {
+        "💿 HD"
+    } else {
+        "💩 Unknown"
+    }
+}
+
+pub struct CardOptions<'a> {
+    pub size_gb: &'a str,
+    pub source: &'a str,
+    pub age_days: Option<i64>,
+    pub grabs: Option<i64>,
+    pub is_complete: Option<bool>,
+}
+
+pub fn format_video_card(parsed: &ParsedRelease, opts: &CardOptions<'_>) -> String {
+    use std::fmt::Write;
+
+    let mut out = String::with_capacity(parsed.title.len() + 160);
+    let _ = write!(out, "🎬 {}", parsed.title);
+    if let Some(y) = parsed.year.as_deref() {
+        out.push_str(" (");
+        out.push_str(y);
+        out.push(')');
+    }
+    if let (true, Some(s), Some(e)) = (parsed.is_tv, parsed.season, parsed.episode) {
+        let _ = write!(out, " S{:02}E{:02}", s, e);
+    }
+
+    fn part(out: &mut String, line_started: &mut bool, prefix: &str, value: &str) {
+        out.push(if *line_started { ' ' } else { '\n' });
+        *line_started = true;
+        out.push_str(prefix);
+        out.push_str(value);
+    }
+
+    let mut line = false;
+    if let Some(ref src) = parsed.source {
+        part(&mut out, &mut line, "🎥 ", src);
+    }
+    match (parsed.dolby_vision, parsed.hdr) {
+        (true, true) => part(&mut out, &mut line, "", "DV HDR"),
+        (true, false) => part(&mut out, &mut line, "", "DV"),
+        (false, true) => part(&mut out, &mut line, "", "HDR"),
+        (false, false) => {}
+    }
+    if let Some(ref vc) = parsed.video_codec {
+        part(&mut out, &mut line, "🎞️ ", vc);
+    }
+
+    line = false;
+    if let Some(ref ac) = parsed.audio_codec {
+        part(&mut out, &mut line, "🎧 ", ac);
+    }
+    if let Some(ref ch) = parsed.audio_channels {
+        part(&mut out, &mut line, "🔊 ", ch);
+    }
+    if !parsed.languages.is_empty() {
+        part(&mut out, &mut line, "🗣️ ", "");
+        for (i, lang) in parsed.languages.iter().enumerate() {
+            if i > 0 {
+                out.push_str(" / ");
+            }
+            out.push_str(lang);
+        }
+    }
+
+    line = false;
+    if let Some(a) = opts.age_days {
+        part(&mut out, &mut line, "⏳ ", "");
+        let _ = write!(out, "{} days old", a);
+    }
+    if let Some(g) = opts.grabs {
+        part(&mut out, &mut line, "🤲 ", "");
+        let _ = write!(out, "{} grabs", g);
+    }
+    if let Some(c) = opts.is_complete {
+        part(
+            &mut out,
+            &mut line,
+            "",
+            if c { "✅ Complete" } else { "❌ Incomplete" },
+        );
+    }
+
+    line = false;
+    if !opts.size_gb.is_empty() {
+        part(&mut out, &mut line, "📦 ", opts.size_gb);
+        out.push_str(" GB");
+    }
+    if let Some(ref grp) = parsed.group {
+        part(&mut out, &mut line, "🏷️ ", grp);
+    }
+    if !opts.source.is_empty() {
+        part(&mut out, &mut line, "🔍 ", opts.source);
+    }
+    out
+}
+
+pub fn extract_guid_from_url(url_str: &str, is_hydra: bool) -> String {
+    if is_hydra {
+        return url_str.to_string();
+    }
+    if let Some(c) = regexes::RE_GUID.captures(url_str) {
+        return c[1].to_string();
+    }
+    if let Some(c) = regexes::RE_LAST.captures(url_str) {
+        return c[1].to_string();
+    }
+    url_str.to_string()
+}
+
+pub(crate) mod regexes {
+    use regex::Regex;
+    use std::sync::LazyLock;
+
+    macro_rules! regexes {
+    ($($name:ident = $pattern:expr;)*) => {
+$(pub static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($pattern).unwrap());)*
+    };
+}
+
+    regexes! {
+    RE_EP = r"(?i)\bS(\d{1,2})\.?E(\d{1,3})\b|\b(\d{1,2})x(\d{1,3})\b";
+    RE_YEAR = r"\b((?:19|20)\d{2})\b";
+    RE_SOURCE = r"(?i)\b(REMUX|BLURAY|BLU-RAY|BDRIP|BRRIP|WEB-DL|WEBDL|WEBRIP|HDTV|DVDRIP)\b";
+    RE_VCODEC = r"(?i)\b(HEVC|H\.?265|X265|H\.?264|X264|AVC|AV1|VP9)\b";
+    RE_ACODEC = r"(?i)\b(TRUEHD|ATMOS|DTS-HD\.?MA|DTS-HD|DTS|DDP|DD\+|EAC3|AC3|AAC|FLAC|OPUS)\b";
+    RE_ACHAN = r"\b(7\.1|5\.1|2\.0|2\.1)\b";
+    RE_DV = r"(?i)\b(DV|DoVi|Dolby\.?Vision)\b";
+    RE_HDR = r"(?i)\b(HDR10\+|HDR10|HDR|HLG)\b";
+    RE_GROUP = r"-([A-Za-z0-9]{2,16})(?:\.[a-z0-9]{2,4})?$";
+    RE_CUT_EP = r"(?i)[.\s_-]S\d{1,2}\.?E\d{1,3}\b";
+    RE_CUT_YEAR = r"(?i)[.\s_-](?:19|20)\d{2}\b";
+    RE_CUT_RES = r"(?i)[.\s_-](?:2160p|1440p|1080p|720p|480p|4k)\b";
+    RE_2160 = r"(?i)2160p|3840x2160|4096x2160|4k[-_. ](?:UHD|HEVC|BD|H\.?265)|(?:UHD|HEVC|BD|H\.?265)[-_. ]4k|COMPLETE.UHD|UHD.COMPLETE";
+    RE_4K = r"(?i)\b4k\b";
+    RE_1080 = r"(?i)(1080(i|p)|1920x1080|1440p|4kto1080p)(10bit)?";
+    RE_FHD = r"(?i)\bFHD\b";
+    RE_720 = r"(?i)(720(i|p)|1280x720|960p)(10bit)?";
+    RE_576 = r"(?i)576(i|p)";
+    RE_540 = r"(?i)540(i|p)";
+    RE_480 = r"(?i)480(i|p)|640x480|848x480";
+    RE_360 = r"(?i)360p";
+    RE_DVD = r"(?i)\b(dvd(?:rip|scr|r)?|dvd9|dvd5|ntsc|pal)\b";
+    RE_WEB = r"(?i)\b(web[-_. ]?dl|webrip|webdl)\b";
+    RE_HDTV = r"(?i)\bhdtv\b";
+    RE_XVID = r"(?i)\bxvid\b";
+    RE_BDRIP = r"(?i)\b(bdrip|brrip)\b";
+    RE_TOK = r"[A-Za-z]+";
+    RE_GUID = r"[?&]guid=([^&]+)";
+    RE_LAST = r"/([^/?#]+)$";
+    }
+}

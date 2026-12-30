@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="referrer" content="no-referrer" />
+<title>UsenetStreamer RS — Configuration</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b1120; --card:#111827; --border:#1f2937; --text:#e5e7eb; --muted:#9ca3af; --accent:#38bdf8; --warn:#f59e0b; --ok:#22c55e; --err:#ef4444; }
+  body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); line-height:1.5; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 28px 18px 60px; }
+  h1 { margin:0 0 6px; font-size: 1.7rem; }
+  h2 { margin:0 0 12px; font-size: 1.15rem; color: var(--accent); }
+  .sub { color: var(--muted); font-size: 0.92rem; margin-bottom: 18px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:18px; margin-bottom:18px; }
+  .grid { display:grid; grid-template-columns: 1fr 1fr; gap:12px; }
+  @media (max-width:640px){ .grid { grid-template-columns:1fr; } }
+  label { display:block; font-size:0.85rem; color:var(--muted); margin-bottom:4px; }
+  input[type=text], input[type=password], input[type=number], select {
+    width:100%; box-sizing:border-box; padding:8px 10px; border-radius:8px;
+    border:1px solid var(--border); background:#0f172a; color:var(--text); font-size:0.92rem;
+  }
+  input:disabled { opacity:0.55; }
+  .btn { background:var(--accent); color:#04131c; border:none; border-radius:8px; padding:8px 14px; font-weight:600; cursor:pointer; }
+  .btn.sec { background:#1f2937; color:var(--text); }
+  .btn.err { background:#7f1d1d; color:#fecaca; }
+  .chips { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:18px; }
+  .chip { padding:4px 10px; border-radius:999px; font-size:0.82rem; border:1px solid var(--border); background:#0f172a; }
+  .chip.ok { border-color: var(--ok); color: var(--ok); }
+  .chip.warn { border-color: var(--warn); color: var(--warn); }
+  .warnbox { border:1px solid var(--warn); background:rgba(245,158,11,0.1); border-radius:10px; padding:12px; margin-top:10px; font-size:0.88rem; }
+  table { width:100%; border-collapse:collapse; font-size:0.9rem; margin-top:10px; }
+  th, td { text-align:left; padding:8px; border-bottom:1px solid var(--border); }
+  .msg { font-size:0.88rem; margin-top:8px; color: var(--ok); }
+  .install-link { display:inline-block; text-decoration:none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>UsenetStreamer RS</h1>
+  <div class="sub">LAN-only configuration console. Stored credentials are masked, except for the add-on install links below.</div>
+  <div class="chips" id="chips"></div>
+
+  <div class="card" id="install-section">
+    <h2>Install</h2>
+    <p class="sub">These install links include your add-on secret. Keep them private.</p>
+    <!--INSTALL_SECTION-->
+  </div>
+
+  <div class="card">
+    <h2>Core &amp; Privacy Mode</h2>
+    <div class="grid">
+      <div><label>ADDON_BASE_URL</label><input id="ADDON_BASE_URL" type="text" placeholder="http://192.168.1.10:7000" /></div>
+      <div><label>ADDON_SHARED_SECRET (masked)</label><input id="ADDON_SHARED_SECRET" type="password" placeholder="Leave masked to keep existing" /></div>
+      <div><label>REDIS_URL</label><input id="REDIS_URL" type="text" /></div>
+      <div><label>INDEXING_METHOD</label>
+        <select id="INDEXING_METHOD"><option value="direct">Direct Newznab</option><option value="prowlarr">Prowlarr</option><option value="nzbhydra2">NZBHydra2</option></select>
+      </div>
+      <div><label>PROWLARR_URL</label><input id="PROWLARR_URL" type="text" /></div>
+      <div><label>PROWLARR_API_KEY (masked)</label><input id="PROWLARR_API_KEY" type="password" /></div>
+      <div><label>NZBHYDRA_URL</label><input id="NZBHYDRA_URL" type="text" /></div>
+      <div><label>NZBHYDRA_API_KEY (masked)</label><input id="NZBHYDRA_API_KEY" type="password" /></div>
+      <div><label>NZB_CHECK_URL</label><input id="NZB_CHECK_URL" type="text" /></div>
+      <div><label>NZB_CHECK_API_KEY (masked)</label><input id="NZB_CHECK_API_KEY" type="password" /></div>
+    </div>
+    <div class="warnbox">
+      <label style="display:flex;align-items:center;gap:8px;color:var(--text);margin:0;">
+        <input id="OFFICIAL_SERVER_COMPAT" type="checkbox" />
+        <strong>Opt-in Official Stremio Server Compatibility Mode</strong>
+      </label>
+      <div style="margin-top:6px;color:var(--muted);">
+        <strong>Default is OFF (Private Mode):</strong> stream responses contain NO Usenet credentials and NO indexer API keys;
+        <code>stremio-server-rs</code> uses its own server-side NNTP config.<br />
+        <strong>Warning:</strong> Enabling compatibility mode emits standard Stremio <code>servers</code> URLs containing your
+        Usenet login to anyone who can reach this add-on. Use on a trusted LAN only.
+      </div>
+    </div>
+    <div style="margin-top:14px;"><button class="btn" onclick="saveConfig()">Save Settings</button><span id="cfgMsg" class="msg"></span></div>
+  </div>
+
+  <div class="card">
+    <h2>HTTPS &amp; Add-on Identity</h2>
+    <p class="sub">HTTPS uses an automatically renewed Stremio certificate unless you supply your own certificate and key. Changes apply automatically after saving.</p>
+    <div class="grid">
+      <div><label for="ADDON_ID">ADDON_ID</label><input id="ADDON_ID" type="text" /></div>
+      <div><label for="ADDON_NAME">ADDON_NAME</label><input id="ADDON_NAME" type="text" /></div>
+      <div><label for="HTTPS_PORT">HTTPS_PORT</label><input id="HTTPS_PORT" type="number" min="1" max="65535" /></div>
+      <div><label for="HTTPS_DISABLED">HTTPS_DISABLED</label><select id="HTTPS_DISABLED"><option value="false">false — HTTPS enabled</option><option value="true">true — HTTPS disabled</option></select></div>
+      <div><label for="HTTPS_IP">HTTPS_IP (optional)</label><input id="HTTPS_IP" type="text" placeholder="Automatic" /></div>
+      <div><label for="HTTPS_TLS_HOSTNAME">HTTPS_TLS_HOSTNAME (optional)</label><input id="HTTPS_TLS_HOSTNAME" type="text" placeholder="Detect from certificate" /></div>
+      <div><label for="HTTPS_TLS_CERT">HTTPS_TLS_CERT (PEM file path)</label><input id="HTTPS_TLS_CERT" type="text" placeholder="Automatic Stremio certificate" /></div>
+      <div><label for="HTTPS_TLS_KEY">HTTPS_TLS_KEY (PEM file path)</label><input id="HTTPS_TLS_KEY" type="text" placeholder="Automatic Stremio certificate" /></div>
+    </div>
+    <div style="margin-top:14px;"><button type="button" class="btn" onclick="saveConfig()">Save Settings</button></div>
+  </div>
+
+  <div class="card">
+    <h2>Direct Newznab Indexers</h2>
+    <div class="grid">
+      <div><label>Name</label><input id="idxName" type="text" placeholder="NZBPlanet" /></div>
+      <div><label>URL</label><input id="idxUrl" type="text" placeholder="https://api.nzbplanet.net" /></div>
+      <div><label>API Key</label><input id="idxKey" type="password" /></div>
+      <div style="display:flex;align-items:end;gap:8px;"><button class="btn" onclick="addIndexer()">Add Indexer</button></div>
+    </div>
+    <table><thead><tr><th>Name</th><th>URL</th><th>Key</th><th>Status</th><th></th></tr></thead><tbody id="idxRows"></tbody></table>
+  </div>
+
+  <div class="card">
+    <h2>NNTP Servers (Only for Official-Server Compatibility Mode)</h2>
+    <div class="sub" style="margin-bottom:10px;">In Private Mode (default), configure NNTP credentials directly on <code>stremio-server-rs</code> instead.</div>
+    <div class="grid">
+      <div><label>Name</label><input id="nName" type="text" /></div>
+      <div><label>Host</label><input id="nHost" type="text" /></div>
+      <div><label>Port</label><input id="nPort" type="number" value="563" /></div>
+      <div><label>Connections</label><input id="nConns" type="number" value="8" /></div>
+      <div><label>Username</label><input id="nUser" type="text" /></div>
+      <div><label>Password</label><input id="nPass" type="password" /></div>
+    </div>
+    <div style="margin-top:10px;"><button class="btn" onclick="addNntp()">Add NNTP Server</button></div>
+    <table><thead><tr><th>Name</th><th>Host</th><th>Creds</th><th>Active</th><th></th></tr></thead><tbody id="nntpRows"></tbody></table>
+  </div>
+</div>
+<script>
+const FIELDS = ["HTTPS_PORT","HTTPS_DISABLED","HTTPS_TLS_CERT","HTTPS_TLS_KEY","HTTPS_TLS_HOSTNAME","HTTPS_IP","ADDON_ID","ADDON_NAME","ADDON_BASE_URL","ADDON_SHARED_SECRET","REDIS_URL","INDEXING_METHOD","PROWLARR_URL","PROWLARR_API_KEY","NZBHYDRA_URL","NZBHYDRA_API_KEY","NZB_CHECK_URL","NZB_CHECK_API_KEY"];
+async function loadAll() {
+  const [cfg, idxs, nntps, h] = await Promise.all([
+    fetch("/api/config").then(r=>r.json()),
+    fetch("/api/indexers").then(r=>r.json()),
+    fetch("/api/nntp").then(r=>r.json()),
+    fetch("/api/health").then(r=>r.json()),
+  ]);
+  const locked = new Set(cfg.lockedKeys || []);
+  for (const k of FIELDS) {
+    const el = document.getElementById(k);
+    el.value = cfg[k] ?? "";
+    el.disabled = locked.has(k);
+  }
+  const compat = document.getElementById("OFFICIAL_SERVER_COMPAT");
+  compat.checked = !!cfg.OFFICIAL_SERVER_COMPAT;
+  compat.disabled = locked.has("OFFICIAL_SERVER_COMPAT");
+
+  document.getElementById("chips").innerHTML = [
+    '<span class="chip '+(h.healthy?'ok':'warn')+'">Config: '+(h.healthy?'Ready':'Missing '+(h.missing||[]).join(', '))+'</span>',
+    '<span class="chip '+(h.redis?'ok':'warn')+'">Redis: '+(h.redis?'Connected':'Offline (L1 fallback)')+'</span>',
+    '<span class="chip ok">Mode: '+(h.mode==='private'?'Private (No Creds in Streams)':'Official Server Compat')+'</span>',
+    '<span class="chip ok">Enabled Indexers: '+h.enabledIndexers+'</span>',
+  ].join("");
+
+  document.getElementById("idxRows").innerHTML = idxs.map(i =>
+    '<tr><td>'+esc(i.name)+'</td><td>'+esc(i.url)+'</td><td>'+esc(i.api_key)+'</td><td>'+
+    '<button class="btn sec" onclick="toggleIdx('+i.id+','+(i.enabled?0:1)+')">'+(i.enabled?'Enabled':'Disabled')+'</button></td><td>'+
+    '<button class="btn err" onclick="delIdx('+i.id+')">Remove</button></td></tr>'
+  ).join("");
+
+  document.getElementById("nntpRows").innerHTML = nntps.map(n =>
+    '<tr><td>'+esc(n.name)+'</td><td>'+esc(n.host)+':'+n.port+'</td><td>'+(n.has_credentials?'••••••••':'none')+'</td><td>'+
+    '<button class="btn sec" onclick="toggleNntp('+n.id+','+(n.active?0:1)+')">'+(n.active?'Active':'Inactive')+'</button></td><td>'+
+    '<button class="btn err" onclick="delNntp('+n.id+')">Remove</button></td></tr>'
+  ).join("");
+}
+function esc(s){ return String(s||"").replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+async function saveConfig() {
+  const body = { OFFICIAL_SERVER_COMPAT: document.getElementById("OFFICIAL_SERVER_COMPAT").checked };
+  for (const k of FIELDS) body[k] = document.getElementById(k).value;
+  const r = await fetch("/api/config", { method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body) });
+  const j = await r.json();
+  document.getElementById("cfgMsg").textContent = " " + (j.message || "Saved");
+  loadAll();
+}
+async function addIndexer() {
+  await fetch("/api/indexers", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({
+    name: idxName.value, url: idxUrl.value, api_key: idxKey.value
+  })});
+  idxName.value = idxUrl.value = idxKey.value = "";
+  loadAll();
+}
+async function toggleIdx(id, en){ await fetch("/api/indexers/"+id+"/toggle",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:!!en})}); loadAll(); }
+async function delIdx(id){ await fetch("/api/indexers/"+id,{method:"DELETE"}); loadAll(); }
+async function addNntp() {
+  await fetch("/api/nntp", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({
+    name: nName.value, host: nHost.value, port: Number(nPort.value||563), username: nUser.value||null, password: nPass.value||null, ssl: 1, connection_count: Number(nConns.value||8), priority: 0
+  })});
+  nName.value = nHost.value = nUser.value = nPass.value = "";
+  loadAll();
+}
+async function toggleNntp(id, a){ await fetch("/api/nntp/"+id+"/toggle",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({active:!!a})}); loadAll(); }
+async function delNntp(id){ await fetch("/api/nntp/"+id,{method:"DELETE"}); loadAll(); }
+function legacyCopyInstallLink(value) {
+  const area = document.createElement("textarea");
+  area.value = value;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  area.select();
+  let copied = false;
+  try { copied = document.execCommand("copy"); } catch (_) { copied = false; }
+  area.remove();
+  return copied;
+}
+for (const suffix of ["", "http-"]) {
+const copyInstallButton = document.getElementById(suffix + "copy-install-link");
+if (copyInstallButton) copyInstallButton.addEventListener("click", async () => {
+  const value = copyInstallButton.dataset.url;
+  const msg = document.getElementById(suffix + "copy-install-msg");
+  let copied = false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(value);
+      copied = true;
+    }
+  } catch (_) { copied = false; }
+  if (!copied) copied = legacyCopyInstallLink(value);
+  msg.textContent = copied ? "Manifest link copied." : "Could not copy the link. Use the Stremio Web link instead.";
+});
+}
+
+loadAll();
+</script>
+</body>
+</html>

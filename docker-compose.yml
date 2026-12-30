@@ -1,0 +1,94 @@
+# stremio-server-rs + usenetstreamer-rs + Redis.
+# Copy .env.example to .env and edit it before starting:  cp .env.example .env
+services:
+  usenetstreamer-rs:
+    image: ${USENETSTREAMER_RS_IMAGE:-ghcr.io/mkcfdc/usenetstreamer-rs-public:latest}
+    # Or build from this repository instead of pulling:
+    # build: .
+    container_name: usenetstreamer-rs
+    restart: unless-stopped
+    ports:
+      # The /configure page and admin API are unauthenticated and only accept
+      # clients from private, loopback, link-local or Tailscale (100.64.0.0/10)
+      # addresses. Publish them on your LAN address only, never through a port
+      # forward. Note: Docker's port publishing can make clients appear to come
+      # from the Docker bridge (a private address), so do not rely on the
+      # built-in check alone when the host is reachable from the internet.
+      - "${ADDON_BIND_IP:-0.0.0.0}:${ADDON_PORT:-7000}:7000"
+      # Optional built-in HTTPS listener (Stremio certificate).
+      - "${ADDON_BIND_IP:-0.0.0.0}:${ADDON_HTTPS_PORT:-7443}:7443"
+    environment:
+      PORT: "7000"
+      DB_PATH: /data/nzb_indexers.db
+      REDIS_URL: redis://redis:6379
+      # URL players use to reach this add-on, e.g. http://192.168.1.10:7000
+      ADDON_BASE_URL: ${ADDON_BASE_URL:?set ADDON_BASE_URL in .env}
+      # Secret path segment of your install URL. Generate one: openssl rand -hex 16
+      ADDON_SHARED_SECRET: ${ADDON_SHARED_SECRET:?set ADDON_SHARED_SECRET in .env}
+      # Internal address of the streaming server (Docker network).
+      STREMIO_SERVER_URL: ${STREMIO_SERVER_URL:-http://stremio:11470}
+      # Address of the streaming server reachable by players, used by redirect mode.
+      STREMIO_SERVER_PUBLIC_URL: ${STREMIO_SERVER_PUBLIC_URL:-}
+      # proxy (default here): video flows through this add-on. Works everywhere.
+      # redirect: 302 to STREMIO_SERVER_PUBLIC_URL. Fails on routers with DNS
+      # rebinding protection that block *.stremio.rocks private-IP answers.
+      PLAYBACK_MODE: ${PLAYBACK_MODE:-proxy}
+      # Private mode (default). Leave false unless you use the official Stremio server.
+      OFFICIAL_SERVER_COMPAT: "${OFFICIAL_SERVER_COMPAT:-false}"
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      # SQLite database (settings, indexers) and small state files.
+      - usenetstreamer_data:/data
+    depends_on:
+      redis:
+        condition: service_healthy
+      stremio:
+        condition: service_started
+
+  stremio:
+    image: ${STREMIO_RS_IMAGE:-ghcr.io/mkcfdc/stremio-server-rs:latest}
+    container_name: stremio-server-rs
+    restart: unless-stopped
+    ports:
+      - "${STREMIO_BIND_IP:-0.0.0.0}:11470:11470"
+      - "${STREMIO_BIND_IP:-0.0.0.0}:12470:12470"
+    environment:
+      STREMIO_RS_PORT: "11470"
+      STREMIO_RS_UPSTREAM: none
+      # Usenet provider login lives HERE, on the streaming server, not in the add-on.
+      # Either set these variables (in .env), or put a mode-0600 nntp_servers.json
+      # in the stremio-data volume at /root/.stremio-server/stremio-rs/nntp_servers.json.
+      STREMIO_RS_NNTP_HOST: ${STREMIO_RS_NNTP_HOST:-}
+      STREMIO_RS_NNTP_PORT: ${STREMIO_RS_NNTP_PORT:-563}
+      STREMIO_RS_NNTP_TLS: ${STREMIO_RS_NNTP_TLS:-1}
+      STREMIO_RS_NNTP_USER: ${STREMIO_RS_NNTP_USER:-}
+      STREMIO_RS_NNTP_PASS: ${STREMIO_RS_NNTP_PASS:-}
+      STREMIO_RS_NNTP_CONNECTIONS: ${STREMIO_RS_NNTP_CONNECTIONS:-8}
+      RUST_LOG: info
+    volumes:
+      - stremio_data:/root/.stremio-server
+    # GPU encoding: use the :gpu image and pass the GPU through.
+    # image: ghcr.io/mkcfdc/stremio-server-rs:gpu
+    # devices:
+    #   - /dev/dri:/dev/dri
+
+  redis:
+    # Redis 8 includes the JSON commands (JSON.GET / JSON.SET) the add-on uses.
+    # The add-on falls back to plain strings if JSON commands are unavailable.
+    image: redis:8-alpine
+    container_name: usenetstreamer-redis
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    # Not published to the host; only reachable on the Compose network.
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    volumes:
+      - redis_data:/data
+
+volumes:
+  usenetstreamer_data:
+  stremio_data:
+  redis_data:

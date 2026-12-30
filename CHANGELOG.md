@@ -1,0 +1,19 @@
+# Changelog
+
+All notable changes to `usenetstreamer-rs` are documented here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+- Initial public release of the Rust port of UsenetStreamer: private-mode NZB streaming through stremio-server-rs, direct Newznab, Prowlarr and NZBHydra2 search, optional NZBCheck filtering, LAN-only configuration page with install links, optional HTTPS listener and reverse-proxy support.
+- Direct HTTP playback (`/play/<token>`) with `redirect` and `proxy` modes, Range support, automatic session recreation, and a fallback video for releases that cannot be played.
+- Search caching, per-indexer rate-limit backoff, search deadlines and redacted request tracing.
+- Docker Compose stack with stremio-server-rs and Redis, CI, and a multi-arch GHCR image workflow.
+
+- NZBCheck results, including unknown releases, are cached in Redis and refreshed in the background shortly before expiry.
+
+### Changed
+- The default `STREMIO_SERVER_URL` is now `http://127.0.0.1:11470` instead of a deployment-specific address.
+- Documentation and defaults no longer refer to any specific installation.

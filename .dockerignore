@@ -1,0 +1,8 @@
+# Only send the source needed to build the image.
+*
+!Cargo.toml
+!Cargo.lock
+!assets/
+!assets/**
+!src/
+!src/**
