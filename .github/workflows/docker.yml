@@ -15,7 +15,7 @@ env:
   IMAGE: ghcr.io/mkcfdc/usenetstreamer-rs
   DOCKER_BUILD_RECORD_UPLOAD: "false"
   # Push only from the release repository, never from pull requests.
-  PUBLISH: ${{ github.repository == 'mkcfdc/usenetstreamer-rs-public' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag') }}
+  PUBLISH: ${{ github.repository == 'mkcfdc/usenetstreamer-rs' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag') }}
 
 concurrency:
   group: docker-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
@@ -125,7 +125,7 @@ jobs:
   publish:
     needs: build
     if: >-
-      github.repository == 'mkcfdc/usenetstreamer-rs-public' &&
+      github.repository == 'mkcfdc/usenetstreamer-rs' &&
       github.event_name != 'pull_request' &&
       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-24.04
