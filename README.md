@@ -1,7 +1,7 @@
 # usenetstreamer-rs
 
-[![CI](https://github.com/mkcfdc/usenetstreamer-rs-public/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mkcfdc/usenetstreamer-rs-public/actions/workflows/ci.yml)
-[![Docker image](https://github.com/mkcfdc/usenetstreamer-rs-public/actions/workflows/docker.yml/badge.svg?branch=main)](https://github.com/mkcfdc/usenetstreamer-rs-public/actions/workflows/docker.yml)
+[![CI](https://github.com/mkcfdc/usenetstreamer-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mkcfdc/usenetstreamer-rs/actions/workflows/ci.yml)
+[![Docker image](https://github.com/mkcfdc/usenetstreamer-rs/actions/workflows/docker.yml/badge.svg?branch=main)](https://github.com/mkcfdc/usenetstreamer-rs/actions/workflows/docker.yml)
 [![License: ISC](https://img.shields.io/badge/license-ISC-blue.svg)](LICENSE)
 
 A single-binary Rust port of the [UsenetStreamer](https://github.com/Sanket9225/UsenetStreamer) Stremio add-on. It searches your Usenet indexers (direct Newznab indexers, Prowlarr or NZBHydra2) and streams NZB releases in Stremio through [stremio-server-rs](https://github.com/mkcfdc/stremio-server-rs), without NZBDav, altMount or `.strm` wrappers.
@@ -31,8 +31,8 @@ Licensed under the **ISC License** (see [LICENSE](LICENSE)). Based on [Sanket922
 [docker-compose.yml](docker-compose.yml) starts three services: this add-on, [stremio-server-rs](https://github.com/mkcfdc/stremio-server-rs) and Redis 8 (which includes the JSON commands the add-on uses).
 
 ```bash
-git clone https://github.com/mkcfdc/usenetstreamer-rs-public.git
-cd usenetstreamer-rs-public
+git clone https://github.com/mkcfdc/usenetstreamer-rs.git
+cd usenetstreamer-rs
 cp .env.example .env
 # Edit .env:
 #   ADDON_BASE_URL=http://<your-server-lan-ip>:7000
@@ -148,7 +148,7 @@ When a reverse proxy on your LAN forwards the original `Host` and `X-Forwarded-P
 
 ## Docker image
 
-`ghcr.io/mkcfdc/usenetstreamer-rs-public` (linux/amd64 and linux/arm64), built from the [Dockerfile](Dockerfile) on Alpine with a static musl binary, running as an unprivileged user with data in `/data`.
+`ghcr.io/mkcfdc/usenetstreamer-rs` (linux/amd64 and linux/arm64), built from the [Dockerfile](Dockerfile) on Alpine with a static musl binary, running as an unprivileged user with data in `/data`.
 
 ## Building from source
 

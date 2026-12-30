@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Rust port of UsenetStreamer Stremio add-on (private-mode NZB proxy + optional official Stremio server compatibility)"
 license = "ISC"
-repository = "https://github.com/mkcfdc/usenetstreamer-rs-public"
+repository = "https://github.com/mkcfdc/usenetstreamer-rs"
 
 [dependencies]
 base64 = "0.22"
