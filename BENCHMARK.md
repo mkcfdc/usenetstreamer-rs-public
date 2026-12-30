@@ -1,0 +1,83 @@
+# Benchmarks: UsenetStreamer (Deno + NZBDav) vs `usenetstreamer-rs` + `stremio-server-rs`
+
+These numbers come from one real home deployment, measured in December 2026. Both versions ran side by side on the same Linux VM, with the same indexers, Redis cache and Usenet provider. They show what to expect, not guaranteed results: indexer response times, provider speed and your network matter more than anything else.
+
+- **Deno:** the original [UsenetStreamer](https://github.com/Sanket9225/UsenetStreamer) add-on, with playback through NZBDav (WebDAV).
+- **Rust:** `usenetstreamer-rs`, with playback through [`stremio-server-rs`](https://github.com/mkcfdc/stremio-server-rs) streaming NZBs directly over NNTP (no NZBDav).
+
+Cached searches use titles that were already in Redis, so no live indexer searches were run for those rows.
+
+---
+
+## Deno vs Rust
+
+| Category | Metric | Deno + NZBDav | Rust | Delta |
+|---|---|---:|---:|---|
+| **Footprint** | Idle memory | 213 MB | **46 MB** | **~4.6x less** |
+| | Install size | 653 MB | **21 MB** | **~31x smaller** |
+| **Search (cached)** | Movie, warm | 272 ms | **170 ms** | 1.6x faster |
+| | Series episode, warm | 253 ms | **150 ms** | 1.7x faster |
+| | CPU per warm search | 60–70 ms | **~10 ms** | ~6x less |
+| **Search (cold)** | Movie | 2,336 ms | **2,087 ms** | Limited by indexers |
+| | Series episode | 1,319 ms | **1,172 ms** | Limited by indexers |
+| **Results** | Streams returned (movie / series) | 18 / 25 | **18 / 25** | Identical |
+| **Playback** | Time to first byte | 5.8 s | **2.6 s** | 2.2x faster |
+| | Seek | 686 ms | **346 ms** | 2.0x faster |
+| | Warm (cached) read | 261 ms | **8 ms** | ~33x faster |
+
+Search timings include the external NZBCheck availability lookup, which was later cached (see below).
+
+---
+
+## Later optimizations (Rust only)
+
+### NZBCheck caching
+
+NZBCheck results, including "unknown" answers, are now cached in Redis and refreshed in the background.
+
+| Metric | Before | After |
+|---|---:|---:|
+| Cached movie search, median | 196.5 ms | **11.5 ms** |
+| NZBCheck step | ~191 ms | **~1 ms** |
+
+Returned stream lists were identical before and after.
+
+### Code split and hot-path work
+
+Mock benchmark: mock Redis, 50 mock releases, no network.
+
+| Metric | Before | After |
+|---|---:|---:|
+| Warm search median | 7.22 ms | **3.08 ms** |
+| Warm search p95 | 11.64 ms | **4.10 ms** |
+| CPU per warm search | 3.61 ms | **2.08 ms** |
+| First search after startup | 26.75 ms | **18.68 ms** |
+| Idle RSS | 6.7 MB | 6.7 MB |
+
+### Streaming server: NNTP connections and read-ahead
+
+`stremio-server-rs` with 8 → 24 provider connections and 4 → 16 segments of read-ahead (24 MiB cap), on a 2160p release:
+
+| Metric | Before | After |
+|---|---:|---:|
+| Sustained throughput | 12–16 MiB/s | **19–25 MiB/s** |
+
+Time to first byte and seek varied too much between runs to show a clear change.
+
+### Example 4K playback
+
+A 74 GB 2160p remux streamed directly over NNTP:
+
+| Metric | Result |
+|---|---:|
+| First bytes | 0.72 s |
+| Seek | 1.26 s |
+| First HLS segment | 3.9 s |
+
+---
+
+## Notes
+
+- Cold search time depends almost entirely on how fast your indexers answer. The add-on returns partial results after 4 s and stops waiting on indexers at 6 s.
+- Releases whose articles have expired from your provider can't be streamed by either version. The Rust add-on plays a short fallback video and moves those releases to the bottom next time.
+- Playback time depends on your Usenet provider, the number of connections you allow, and your network.

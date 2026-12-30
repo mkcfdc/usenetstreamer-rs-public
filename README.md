@@ -26,6 +26,10 @@ Licensed under the **ISC License** (see [LICENSE](LICENSE)). Based on [Sanket922
 - Optional built-in HTTPS listener (port 7443) using a Stremio-issued or user-supplied certificate.
 - CLI indexer management: `usenetstreamer-rs manage list|add|remove|enable|disable`.
 
+## Performance
+
+In a side-by-side test against the original Deno add-on with NZBDav, cached searches were about 1.6x faster (and about 12 ms once NZBCheck results are cached), playback started about 2x faster, and idle memory was about 4.6x lower. See [BENCHMARK.md](BENCHMARK.md) for the full numbers and how they were measured.
+
 ## Quick start (Docker Compose)
 
 [docker-compose.yml](docker-compose.yml) starts three services: this add-on, [stremio-server-rs](https://github.com/mkcfdc/stremio-server-rs) and Redis 8 (which includes the JSON commands the add-on uses).
