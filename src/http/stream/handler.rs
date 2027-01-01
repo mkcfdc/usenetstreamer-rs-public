@@ -8,7 +8,7 @@ use crate::nzbcheck::{check_nzb_batch, NzbCheckItem};
 use crate::release::{
     binge_group, detect_device_profile, extract_guid_from_url, format_video_card, parse_release,
     parse_requested_id, resolution_icon, resolution_label, resolution_rank_for_profile,
-    score_release, CardOptions, DeviceProfile, ParsedRelease, ScoreInput,
+    score_release, CardOptions, ScoreInput,
 };
 use crate::AppState;
 use axum::{
@@ -38,18 +38,7 @@ fn apply_alternate(base: &SearchResult, alt: &AlternateCopy) -> SearchResult {
     }
 }
 
-/// Hook for future alternate stream variants (e.g. a server-side HDR10 remux entry for DV releases).
-/// Returns any additional `StremioStream` entries to emit immediately after the primary stream.
-/// A variant that changes the dynamic range must set its own `bingeGroup` for the output format.
-fn extra_stream_variants(
-    _parsed: &ParsedRelease,
-    _primary: &StremioStream,
-    _token: &str,
-    _addon_base: &str,
-    _profile: DeviceProfile,
-) -> Vec<StremioStream> {
-    Vec::new()
-}
+use super::hdr10::extra_stream_variants;
 
 pub async fn stream_handler(
     State(state): State<Arc<AppState>>,
@@ -402,6 +391,7 @@ pub async fn stream_handler(
         None
     };
 
+    let hdr10_server = super::hdr10::server_url(&state);
     let mut streams = Vec::with_capacity(selected.len());
     let mut bad_streams: Vec<bool> = Vec::with_capacity(selected.len());
     let mut writes = Vec::with_capacity(selected.len());
@@ -536,8 +526,14 @@ pub async fn stream_handler(
             },
         };
 
-        let extras =
-            extra_stream_variants(&cand.parsed, &primary_stream, &token, &addon_base, profile);
+        let extras = extra_stream_variants(
+            &cand.parsed,
+            &primary_stream,
+            &token,
+            &addon_base,
+            profile,
+            hdr10_server.as_deref(),
+        );
         streams.push(primary_stream);
         bad_streams.push(is_bad);
         for extra in extras {

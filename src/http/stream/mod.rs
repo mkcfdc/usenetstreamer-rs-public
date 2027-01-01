@@ -1,6 +1,8 @@
 //! Stremio /:apiKey/stream/:type/:id.json handler.
 
 mod handler;
+mod hdr10;
+pub(crate) use hdr10::dv_profile;
 mod models;
 mod search;
 

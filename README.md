@@ -121,6 +121,7 @@ Settings come from environment variables first, then from the SQLite database (e
 | `NZB_CHECK_API_KEY` | *(empty, disabled)* | NZBCheck API key. NZBCheck is used only when a real key is set |
 | `STREMIO_SERVER_URL` | `http://127.0.0.1:11470` | stremio-server-rs address used by the add-on |
 | `STREMIO_SERVER_PUBLIC_URL` | *(empty)* | stremio-server-rs address reachable by players, used by `redirect` mode |
+| `HDR10_SERVER_URL` | `http://192.168.0.207:11470` | Streaming server address reachable by players, used for HDR10 alternate streams. Set to `off` to disable these entries. |
 | `PLAYBACK_MODE` | `redirect` (`proxy` in the Compose file) | `redirect` or `proxy` |
 | `OFFICIAL_SERVER_COMPAT` | `false` | `true` enables the experimental official-server compatibility mode |
 | `ADDON_ID` | `com.usenet.streamer` | Manifest ID, e.g. to run a second instance side by side |
@@ -200,6 +201,14 @@ Official Stremio apps auto-play the next episode from a stream with exactly the 
 Examples: `nzb-4K-DV`, `nzb-4K-DV-HDR10`, `nzb-4K-HDR10`, `nzb-4K-SDR`, `nzb-1080p-SDR`. Previously the group contained only the resolution (for example `nzb-2160P`).
 
 The stream details are returned in the canonical `description` field (previously the legacy `title` field), with unchanged content.
+
+### HDR10 alternate streams
+
+For each Dolby Vision release, the default device profile also returns an **HDR10 (DV removed)** entry directly after the original. It plays HLS from the streaming server, which copies the video and removes Dolby Vision metadata. The entry inherits the original release's **⚡** badge and uses the binge group `nzb-{resolution}-HDR10`, so auto-play continues with HDR10.
+
+No alternate entry is returned for the Roku profile, which handles playback itself, or when the release or filename identifies Dolby Vision profile 5. Profile 5 has no HDR10 base layer. If an unknown profile turns out to be profile 5, the streaming server refuses playback with HTTP 422; choose the original stream instead.
+
+The HLS URL embeds the full add-on `/play/<token>` URL. This is the same short-lived opaque token as the original stream and does not contain indexer or add-on API keys. The streaming server must be able to reach the add-on address, and players must be on a network that can reach `HDR10_SERVER_URL`. Embedded subtitles and additional audio tracks are not included in the remuxed HLS output; use external subtitles if needed.
 
 ## Background availability checks and API budget
 

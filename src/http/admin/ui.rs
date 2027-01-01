@@ -32,6 +32,7 @@ pub(super) const CONFIG_KEYS: &[(&str, bool)] = &[
     ("ADDON_NAME", false),
     ("STREMIO_SERVER_URL", false),
     ("STREMIO_SERVER_PUBLIC_URL", false),
+    ("HDR10_SERVER_URL", false),
     ("PLAYBACK_MODE", false),
     ("INDEXER_API_DAILY_LIMITS", false),
     ("INDEXER_API_USER_RESERVE", false),

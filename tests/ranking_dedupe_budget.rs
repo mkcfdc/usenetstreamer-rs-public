@@ -590,7 +590,33 @@ async fn end_to_end_ranking_alternates_check_order_and_search_budget_blocking() 
         .json()
         .await
         .unwrap();
-    let streams = resp["streams"].as_array().unwrap();
+    let all_streams = resp["streams"].as_array().unwrap();
+    assert_eq!(all_streams.len(), 7);
+    for (i, s) in all_streams.iter().enumerate() {
+        if s["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("HDR10 (DV removed)")
+        {
+            assert!(i > 0);
+            assert!(["nzb-4K-DV", "nzb-4K-DV-HDR10"].contains(
+                &all_streams[i - 1]["behaviorHints"]["bingeGroup"]
+                    .as_str()
+                    .unwrap()
+            ));
+            assert_eq!(s["behaviorHints"]["bingeGroup"], "nzb-4K-HDR10");
+        }
+    }
+    let streams: Vec<Value> = all_streams
+        .iter()
+        .filter(|s| {
+            !s["description"]
+                .as_str()
+                .unwrap()
+                .starts_with("HDR10 (DV removed)")
+        })
+        .cloned()
+        .collect();
     assert_eq!(streams.len(), 5);
     let groups: Vec<&str> = streams
         .iter()

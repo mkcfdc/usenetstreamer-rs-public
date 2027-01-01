@@ -233,10 +233,28 @@ async fn end_to_end_private_mode_compat_mode_and_masking() {
 
     let stream_json: Value = serde_json::from_str(&raw_stream_text).unwrap();
     let streams = stream_json["streams"].as_array().unwrap();
-    // Broken 720p dropped by NZBCheck; 2 valid streams remain: 4K first, then 1080p!
-    assert_eq!(streams.len(), 2);
+    // Broken 720p dropped by NZBCheck. The 4K DV release is followed by its HDR10 alternate.
+    assert_eq!(streams.len(), 3);
     assert!(streams[0]["name"].as_str().unwrap().contains("4K"));
-    assert!(streams[1]["name"].as_str().unwrap().contains("1080P"));
+    assert!(streams[1]["name"]
+        .as_str()
+        .unwrap()
+        .contains("HDR10 (DV removed)"));
+    assert_eq!(streams[1]["behaviorHints"]["bingeGroup"], "nzb-4K-HDR10");
+    assert_eq!(
+        streams[0]["name"].as_str().unwrap().contains('⚡'),
+        streams[1]["name"].as_str().unwrap().contains('⚡')
+    );
+    let hdr_url = url::Url::parse(streams[1]["url"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        hdr_url
+            .query_pairs()
+            .find(|(k, _)| k == "mediaURL")
+            .unwrap()
+            .1,
+        streams[0]["url"].as_str().unwrap()
+    );
+    assert!(streams[2]["name"].as_str().unwrap().contains("1080P"));
     assert!(streams[0].get("servers").is_none());
 
     let play_url = streams[0]["url"].as_str().unwrap();
@@ -376,10 +394,23 @@ async fn end_to_end_private_mode_compat_mode_and_masking() {
     let proxy_streams = proxy_streams["streams"].as_array().unwrap();
     assert!(!proxy_streams.is_empty());
     for s in proxy_streams {
-        assert!(s["url"]
+        let raw = s["url"].as_str().unwrap();
+        if s["description"]
             .as_str()
             .unwrap()
-            .starts_with(&format!("https://{}/play/", proxy_host)));
+            .starts_with("HDR10 (DV removed)")
+        {
+            let u = url::Url::parse(raw).unwrap();
+            let media = u
+                .query_pairs()
+                .find(|(k, _)| k == "mediaURL")
+                .unwrap()
+                .1
+                .into_owned();
+            assert!(media.starts_with(&format!("https://{}/play/", proxy_host)));
+        } else {
+            assert!(raw.starts_with(&format!("https://{}/play/", proxy_host)));
+        }
     }
 
     let ignored: Value = client

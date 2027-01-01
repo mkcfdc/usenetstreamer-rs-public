@@ -43,6 +43,7 @@ pub async fn get_config(State(state): State<Arc<AppState>>) -> Response {
         "ADDON_NAME": state.db.get_or_set_setting("ADDON_NAME", "UsenetStreamer", "Add-on configuration"),
         "STREMIO_SERVER_URL": state.db.get_or_set_setting("STREMIO_SERVER_URL", crate::http::play::DEFAULT_SERVER_URL, "Streaming server playback configuration"),
         "STREMIO_SERVER_PUBLIC_URL": state.db.get_or_set_setting("STREMIO_SERVER_PUBLIC_URL", "", "Streaming server playback configuration"),
+        "HDR10_SERVER_URL": state.db.get_or_set_setting("HDR10_SERVER_URL", "", "Streaming server address for HDR10 alternate streams"),
         "PLAYBACK_MODE": state.db.get_or_set_setting("PLAYBACK_MODE", "redirect", "Streaming server playback configuration"),
         "INDEXER_API_DAILY_LIMITS": state.db.get_or_set_setting("INDEXER_API_DAILY_LIMITS", "", "Optional per-indexer API search limits per rolling 24h, e.g. NZBGeek=100,NZBPlanet=50"),
         "INDEXER_API_USER_RESERVE": state.db.get_or_set_setting("INDEXER_API_USER_RESERVE", "5", "API searches per indexer kept exclusively for user requests"),

@@ -51,6 +51,7 @@
     <h2>Core &amp; Privacy Mode</h2>
     <div class="grid">
       <div><label>ADDON_BASE_URL</label><input id="ADDON_BASE_URL" type="text" placeholder="http://192.168.1.10:7000" /></div>
+      <div><label for="HDR10_SERVER_URL">HDR10_SERVER_URL (HDR10 alternate streams; off to disable)</label><input id="HDR10_SERVER_URL" type="text" placeholder="http://192.168.0.207:11470" /></div>
       <div><label>ADDON_SHARED_SECRET (masked)</label><input id="ADDON_SHARED_SECRET" type="password" placeholder="Leave masked to keep existing" /></div>
       <div><label>REDIS_URL</label><input id="REDIS_URL" type="text" /></div>
       <div><label>INDEXING_METHOD</label>
@@ -133,7 +134,7 @@
   </div>
 </div>
 <script>
-const FIELDS = ["HTTPS_PORT","HTTPS_DISABLED","HTTPS_TLS_CERT","HTTPS_TLS_KEY","HTTPS_TLS_HOSTNAME","HTTPS_IP","ADDON_ID","ADDON_NAME","ADDON_BASE_URL","ADDON_SHARED_SECRET","REDIS_URL","INDEXING_METHOD","PROWLARR_URL","PROWLARR_API_KEY","NZBHYDRA_URL","NZBHYDRA_API_KEY","NZB_CHECK_URL","NZB_CHECK_API_KEY","INDEXER_API_DAILY_LIMITS","INDEXER_API_USER_RESERVE","BACKGROUND_NZB_DAILY_LIMIT","BACKGROUND_NZB_DAILY_LIMITS","BACKGROUND_INDEXER_LIMIT_PERCENT"];
+const FIELDS = ["HDR10_SERVER_URL","HTTPS_PORT","HTTPS_DISABLED","HTTPS_TLS_CERT","HTTPS_TLS_KEY","HTTPS_TLS_HOSTNAME","HTTPS_IP","ADDON_ID","ADDON_NAME","ADDON_BASE_URL","ADDON_SHARED_SECRET","REDIS_URL","INDEXING_METHOD","PROWLARR_URL","PROWLARR_API_KEY","NZBHYDRA_URL","NZBHYDRA_API_KEY","NZB_CHECK_URL","NZB_CHECK_API_KEY","INDEXER_API_DAILY_LIMITS","INDEXER_API_USER_RESERVE","BACKGROUND_NZB_DAILY_LIMIT","BACKGROUND_NZB_DAILY_LIMITS","BACKGROUND_INDEXER_LIMIT_PERCENT"];
 async function loadAll() {
   const [cfg, idxs, nntps, h] = await Promise.all([
     fetch("/api/config").then(r=>r.json()),
