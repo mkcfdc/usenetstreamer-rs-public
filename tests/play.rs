@@ -277,7 +277,7 @@ async fn private_streams_play_with_redirect_proxy_and_range() {
 }
 
 #[tokio::test]
-async fn unplayable_releases_return_failure_video_and_sort_last() {
+async fn unplayable_releases_return_failure_video_and_are_hidden() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let requests = Arc::new(AtomicUsize::new(0));
     let count = requests.clone();
@@ -400,15 +400,11 @@ async fn unplayable_releases_return_failure_video_and_sort_last() {
         .json()
         .await
         .unwrap();
-    assert!(list["streams"][0]["behaviorHints"]["filename"]
+    let remaining = list["streams"].as_array().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert!(remaining[0]["behaviorHints"]["filename"]
         .as_str()
         .unwrap()
         .ends_with("GRP2"));
-    for i in 1..3 {
-        assert!(list["streams"][i]["title"]
-            .as_str()
-            .unwrap()
-            .starts_with("Previously failed to play"));
-    }
     let _ = std::fs::remove_file(path);
 }

@@ -145,13 +145,14 @@ pub(super) fn client_failure(message: &str) -> Response {
     CLIENT.with(|(method, headers)| failure(method, headers, message))
 }
 
-pub(in crate::http) fn failed_release_key(download_url: &str) -> String {
+pub(crate) fn failed_release_key(download_url: &str) -> String {
     failed_key(download_url)
 }
 
 pub(super) async fn record_midstream_failure(state: &AppState, release: &str, detail: &str) {
     let redis_url = state.cfg.redis_url();
-    let msg = "This release failed mid-stream (missing Usenet articles). Choose another release.";
+    // An interrupted upstream body does not identify the cause; recheck before hiding it.
+    let msg = "This release stopped streaming unexpectedly. Choose another release or try again.";
     state
         .cache
         .set_string(&redis_url, &failed_key(release), msg, FAILED_RELEASE_TTL)
@@ -161,4 +162,32 @@ pub(super) async fn record_midstream_failure(state: &AppState, release: &str, de
         detail = %safe_error(detail),
         "Playback: mid-stream upstream error; marked release failed"
     );
+}
+
+pub(crate) fn is_permanent_mark(mark: &str) -> bool {
+    let permanent = [
+        "missing-article",
+        "unsupported-release",
+        "yenc-error",
+        "rar-error",
+    ];
+    permanent
+        .iter()
+        .any(|c| mark == *c || mark == failure_message(c))
+        || matches!(mark, "430" | "sample-only" | "no-video" | "missing")
+}
+
+pub(crate) async fn record_played(state: &AppState, release: &str) {
+    let redis_url = state.cfg.redis_url();
+    let key = crate::cache::keys::played(&crate::cache::md5_hex(release));
+    if state.cache.get_string(&redis_url, &key).await.is_none() {
+        state
+            .cache
+            .set_string(&redis_url, &key, "1", crate::cache::STREAM_TTL_SEC)
+            .await;
+    }
+}
+
+pub(crate) fn missing_message() -> &'static str {
+    failure_message("missing-article")
 }

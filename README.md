@@ -180,10 +180,16 @@ cargo build --release --locked --target x86_64-unknown-linux-musl
 
 See [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
 
+## Stream list
+
+- **⚡** in the stream name means the release was confirmed available by `POST /nzb/check` or has previously played successfully through the add-on. Unchecked releases have no ⚡.
+- Releases confirmed unavailable on all providers, or that failed permanently (missing articles, corrupted data, unreadable or unsupported archives, sample only), are omitted from the list for 24 hours.
+- A release interrupted for a transient or unknown reason is shown last while it is rechecked in the background. It returns to normal if the check succeeds and is hidden if articles are missing. Closing the player or seeking never marks a release as failed.
+
 ## Limitations
 
 - Compressed RAR archives are not supported. Releases packed in compressed RARs (and other unsupported archive types) play the fallback video. Stored (uncompressed) RAR and plain video files are handled by stremio-server-rs.
-- If a release is missing articles on your Usenet provider (for example because they were removed), playback returns the fallback video and the release is moved to the bottom of the list for 24 hours. Only another provider that still has the articles can play it.
+- If a release is missing articles on your Usenet provider (for example because they were removed), playback returns the fallback video and the release is hidden from the list for 24 hours. Only another provider that still has the articles can play it.
 - NZBCheck completeness filtering depends on an external service.
 - Search depends on your indexers' API limits.
 

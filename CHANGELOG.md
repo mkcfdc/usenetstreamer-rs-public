@@ -15,5 +15,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - NZBCheck results, including unknown releases, are cached in Redis and refreshed in the background shortly before expiry.
 
 ### Changed
+- The ⚡ badge now appears only for releases confirmed available or previously played successfully. Releases confirmed unavailable or permanently failed are hidden; transient or unknown failures trigger a new availability check.
 - The default `STREMIO_SERVER_URL` is now `http://127.0.0.1:11470` instead of a deployment-specific address.
 - Documentation and defaults no longer refer to any specific installation.

@@ -48,6 +48,10 @@ pub mod keys {
     pub fn availability(hash: &str) -> String {
         format!("usenet-rs:avail:{}", hash)
     }
+    /// Set only after the streaming server actually delivered playable media.
+    pub fn played(hash: &str) -> String {
+        format!("usenet-rs:played:{}", hash)
+    }
 }
 
 pub(super) fn hex(bytes: &[u8]) -> String {

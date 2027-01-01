@@ -36,6 +36,23 @@ pub async fn play_handler(
         .get_string(&redis_url, &failed_key(&release))
         .await
     {
+        if !crate::http::play::is_permanent_mark(&message) {
+            let hash = crate::cache::md5_hex(&release);
+            let indexer = state
+                .cache
+                .get_json::<crate::http::stream::StoredStreamMeta>(&redis_url, &keys::stream(&hash))
+                .await
+                .map(|m| m.indexer);
+            crate::availability::schedule_rechecks(
+                state.0.clone(),
+                redis_url.clone(),
+                vec![crate::availability::CheckTarget {
+                    hash,
+                    download_url: release,
+                    indexer,
+                }],
+            );
+        }
         return failure(&method, &headers, &message);
     }
     let inner = play_handler_inner(state.clone(), token, method.clone(), headers.clone());
@@ -115,6 +132,8 @@ pub(super) async fn play_handler_inner(
         let Ok(location) = HeaderValue::from_str(&stream_url(&public, &key)) else {
             return playback_error();
         };
+        let release = RELEASE.with(|r| r.clone());
+        record_played(&state, &release).await;
         let mut resp = StatusCode::FOUND.into_response();
         resp.headers_mut().insert(header::LOCATION, location);
         resp.headers_mut().insert(
@@ -189,65 +208,94 @@ pub(super) async fn play_handler_inner(
         HeaderValue::from_static("Content-Length, Content-Range, Accept-Ranges"),
     );
     let expected_len = upstream.content_length();
-    let body = if method == Method::HEAD {
-        Body::empty()
+    let body = if method == Method::HEAD || status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+        if method == Method::HEAD {
+            Body::empty()
+        } else {
+            Body::from_stream(upstream.bytes_stream())
+        }
     } else {
-        let release_for_stream = RELEASE.with(|r| r.clone());
-        let state_for_stream = state.clone();
-        let server_for_stream = server.clone();
-        let token_for_stream = token.clone();
-        let raw_stream = upstream.bytes_stream();
-        let monitored = futures_util::stream::unfold(
-            (raw_stream, 0u64, false),
-            move |(mut stream, mut sent, done)| {
-                let state = state_for_stream.clone();
-                let release = release_for_stream.clone();
-                let server = server_for_stream.clone();
-                let token = token_for_stream.clone();
-                async move {
-                    if done {
-                        return None;
-                    }
-                    use futures_util::StreamExt;
-                    match stream.next().await {
-                        Some(Ok(chunk)) => {
-                            sent = sent.saturating_add(chunk.len() as u64);
-                            Some((
-                                Ok::<bytes::Bytes, std::io::Error>(chunk),
-                                (stream, sent, false),
-                            ))
-                        }
-                        Some(Err(e)) => {
-                            let detail = e.to_string();
-                            record_midstream_failure(&state, &release, &detail).await;
-                            sessions()
-                                .lock()
-                                .await
-                                .remove(&format!("{}|{}", server, token));
-                            Some((Err(std::io::Error::other(detail)), (stream, sent, true)))
-                        }
-                        None => {
-                            if let Some(exp) = expected_len {
-                                if sent < exp {
-                                    let detail =
-                                        format!("upstream ended early ({} of {} bytes)", sent, exp);
-                                    record_midstream_failure(&state, &release, &detail).await;
-                                    sessions()
-                                        .lock()
-                                        .await
-                                        .remove(&format!("{}|{}", server, token));
-                                }
-                            }
-                            None
-                        }
-                    }
-                }
-            },
-        );
-        Body::from_stream(monitored)
+        let context = Monitor {
+            state: state.clone(),
+            release: RELEASE.with(|r| r.clone()),
+            session: format!("{}|{}", server, token),
+        };
+        Body::from_stream(monitor_upstream(
+            upstream.bytes_stream(),
+            expected_len,
+            std::sync::Arc::new(context),
+        ))
     };
     let mut resp = Response::new(body);
     *resp.status_mut() = status;
     *resp.headers_mut() = out;
     resp
+}
+
+struct Monitor {
+    state: Arc<AppState>,
+    release: String,
+    session: String,
+}
+
+/// Relay upstream media. A failure is recorded only when the upstream itself returns
+/// an error or ends before its declared length. If the client disconnects or seeks,
+/// this stream is dropped and nothing is recorded.
+fn monitor_upstream<S, E>(
+    stream: S,
+    expected_len: Option<u64>,
+    monitor: Arc<Monitor>,
+) -> impl futures_util::Stream<Item = Result<bytes::Bytes, std::io::Error>>
+where
+    S: futures_util::Stream<Item = Result<bytes::Bytes, E>> + Unpin,
+    E: std::fmt::Display,
+{
+    futures_util::stream::unfold(
+        (stream, 0u64, false, monitor),
+        move |(mut stream, mut sent, done, monitor)| async move {
+            if done {
+                return None;
+            }
+            use futures_util::StreamExt;
+            match stream.next().await {
+                Some(Ok(chunk)) => {
+                    if sent == 0 && !chunk.is_empty() {
+                        record_played(&monitor.state, &monitor.release).await;
+                    }
+                    sent = sent.saturating_add(chunk.len() as u64);
+                    Some((Ok(chunk), (stream, sent, false, monitor)))
+                }
+                Some(Err(e)) => {
+                    let detail = e.to_string();
+                    note_failure(&monitor, &detail).await;
+                    Some((
+                        Err(std::io::Error::other(detail)),
+                        (stream, sent, true, monitor),
+                    ))
+                }
+                None => {
+                    if let Some(exp) = expected_len {
+                        if sent < exp {
+                            let detail =
+                                format!("upstream ended early ({} of {} bytes)", sent, exp);
+                            note_failure(&monitor, &detail).await;
+                            return Some((
+                                Err(std::io::Error::new(
+                                    std::io::ErrorKind::UnexpectedEof,
+                                    detail,
+                                )),
+                                (stream, sent, true, monitor),
+                            ));
+                        }
+                    }
+                    None
+                }
+            }
+        },
+    )
+}
+
+async fn note_failure(monitor: &Monitor, detail: &str) {
+    record_midstream_failure(&monitor.state, &monitor.release, detail).await;
+    sessions().lock().await.remove(&monitor.session);
 }

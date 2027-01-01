@@ -173,38 +173,45 @@ pub async fn stream_handler(
 
     let max_per_res = crate::availability::max_checks_per_resolution();
     let mut bg_targets: Vec<crate::availability::CheckTarget> = Vec::new();
+    let mut rechecks: Vec<crate::availability::CheckTarget> = Vec::new();
+    let mut confirmed: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut selected: Vec<(Option<&'static str>, RankedCandidate)> =
         Vec::with_capacity(groups.len() * 5);
     for group in groups {
-        let mut checked: Vec<_> = group
-            .into_iter()
-            .map(|cand| {
-                let failed = failures.next().flatten().is_some();
-                let avail = avails.next().flatten();
-                let bad_label = if failed {
-                    Some("Previously failed to play\n")
-                } else if avail.as_deref() == Some(crate::availability::AVAIL_MISSING) {
-                    Some("Unavailable on Usenet (missing articles)\n")
-                } else {
-                    None
-                };
-                (bad_label, avail, cand)
-            })
-            .collect();
+        let mut checked = Vec::with_capacity(group.len());
+        for cand in group {
+            let failed = failures.next().flatten();
+            let avail = avails.next().flatten();
+            match listing_decision(failed.as_deref(), avail.as_deref()) {
+                Listing::Drop => continue,
+                Listing::Show => checked.push((None, avail, cand)),
+                Listing::Pending => checked.push((
+                    Some("Previously failed to play; rechecking availability\n"),
+                    avail,
+                    cand,
+                )),
+            }
+        }
         checked.sort_by_key(|(bad, _, _)| bad.is_some());
         let mut scheduled_in_group = 0usize;
         for (bad_label, avail, cand) in checked.into_iter().take(5) {
-            if bad_label.is_none()
-                && avail.is_none()
+            let target = || crate::availability::CheckTarget {
+                hash: md5_hex(&cand.result.download_url),
+                download_url: cand.result.download_url.clone(),
+                indexer: cand.result.indexer.clone(),
+            };
+            if bad_label.is_some() {
+                if rechecks.len() < 6 {
+                    rechecks.push(target());
+                }
+            } else if avail.as_deref() == Some(crate::availability::AVAIL_OK) {
+                confirmed.insert(md5_hex(&cand.result.download_url));
+            } else if avail.is_none()
                 && !official_compat
                 && scheduled_in_group < max_per_res
                 && bg_targets.len() < 6
             {
-                bg_targets.push(crate::availability::CheckTarget {
-                    hash: md5_hex(&cand.result.download_url),
-                    download_url: cand.result.download_url.clone(),
-                    indexer: cand.result.indexer.clone(),
-                });
+                bg_targets.push(target());
                 scheduled_in_group += 1;
             }
             selected.push((bad_label, cand));
@@ -217,6 +224,7 @@ pub async fn stream_handler(
             bg_targets,
         );
     }
+    crate::availability::schedule_rechecks(state.clone(), redis_url.clone(), rechecks);
 
     let hashes: Vec<String> = selected
         .iter()
@@ -231,7 +239,7 @@ pub async fn stream_handler(
     if unique {
         let mut lookup = Vec::with_capacity(hashes.len() * 2);
         lookup.extend(hashes.iter().map(|h| keys::token_hash(h)));
-        lookup.extend(hashes.iter().map(|h| keys::ready(h)));
+        lookup.extend(hashes.iter().map(|h| keys::played(h)));
         let mut values = state.cache.get_strings(&redis_url, &lookup).await;
         let ready_values = values.split_off(hashes.len());
         let tokens = values;
@@ -303,7 +311,7 @@ pub async fn stream_handler(
         } else {
             state
                 .cache
-                .get_string(&redis_url, &keys::ready(&hash))
+                .get_string(&redis_url, &keys::played(&hash))
                 .await
                 .is_some()
                 || state
@@ -312,7 +320,12 @@ pub async fn stream_handler(
                     .await
                     .is_some_and(|v| v.0)
         };
-        let marker = if ready { "⚡ " } else { "" };
+        // Downloading an NZB alone does not prove that the release plays.
+        let marker = if bad_label.is_none() && (ready || confirmed.contains(&hash)) {
+            "⚡ "
+        } else {
+            ""
+        };
         // Also store stream metadata by MD5 hash for Redis / legacy /nzb/proxy/:hash.nzb parity.
         let file_name = cand
             .result
@@ -404,4 +417,52 @@ pub async fn stream_handler(
 
     crate::http::trace::streams(streams.len());
     Json(StreamResponse { streams }).into_response()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Listing {
+    Show,
+    Pending,
+    Drop,
+}
+
+fn listing_decision(failed: Option<&str>, avail: Option<&str>) -> Listing {
+    if avail == Some(crate::availability::AVAIL_MISSING) {
+        return Listing::Drop;
+    }
+    match failed {
+        Some(mark) if crate::http::play::is_permanent_mark(mark) => Listing::Drop,
+        Some(_) => Listing::Pending,
+        None => Listing::Show,
+    }
+}
+
+#[cfg(test)]
+mod listing_tests {
+    use super::*;
+
+    #[test]
+    fn drops_confirmed_failures_and_keeps_uncertain_ones_for_recheck() {
+        for mark in [
+            "This release is missing Usenet articles. Choose another release.",
+            "This release contains corrupted Usenet data. Choose another release.",
+            "This release has an unreadable RAR archive. Choose another release.",
+            "sample-only",
+            "430",
+        ] {
+            assert_eq!(listing_decision(Some(mark), None), Listing::Drop);
+            assert_eq!(listing_decision(Some(mark), Some("ok")), Listing::Drop);
+        }
+        assert_eq!(listing_decision(None, Some("missing")), Listing::Drop);
+        assert_eq!(listing_decision(Some("1"), Some("ok")), Listing::Pending);
+        assert_eq!(
+            listing_decision(
+                Some("This release failed mid-stream (missing Usenet articles). Choose another release."),
+                None
+            ),
+            Listing::Pending
+        );
+        assert_eq!(listing_decision(None, Some("ok")), Listing::Show);
+        assert_eq!(listing_decision(None, None), Listing::Show);
+    }
 }

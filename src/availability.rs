@@ -27,6 +27,8 @@ struct ServerCheckResponse {
     reason: Option<String>,
     #[serde(default)]
     checked: usize,
+    #[serde(default)]
+    errors: usize,
 }
 
 fn check_enabled() -> bool {
@@ -76,11 +78,25 @@ pub async fn check_one(
     redis_url: &str,
     target: &CheckTarget,
 ) -> Option<&'static str> {
+    check(state, redis_url, target, false).await
+}
+
+async fn check(
+    state: &AppState,
+    redis_url: &str,
+    target: &CheckTarget,
+    force: bool,
+) -> Option<&'static str> {
     if !check_enabled() {
         return None;
     }
     let avail_key = keys::availability(&target.hash);
-    if let Some(existing) = state.cache.get_string(redis_url, &avail_key).await {
+    let cached = if force {
+        None
+    } else {
+        state.cache.get_string(redis_url, &avail_key).await
+    };
+    if let Some(existing) = cached {
         return match existing.as_str() {
             AVAIL_OK => Some(AVAIL_OK),
             AVAIL_MISSING => Some(AVAIL_MISSING),
@@ -126,7 +142,7 @@ pub async fn check_one(
     };
 
     let parsed: ServerCheckResponse = resp.json().await.ok()?;
-    let verdict = if parsed.available && parsed.checked > 0 {
+    let verdict = if parsed.available && parsed.checked > 0 && (!force || parsed.errors == 0) {
         state
             .cache
             .set_string(redis_url, &avail_key, AVAIL_OK, AVAIL_OK_TTL_SEC)
@@ -180,6 +196,91 @@ pub fn schedule_background_checks(
                     check_one(&state_ref, &redis_url, &target).await
                 })
                 .await;
+        });
+    }
+}
+
+/// Recheck a release whose failure mark is transient or of unknown cause.
+/// Always performs a fresh check, since an earlier `ok` may predate the failure.
+pub async fn recheck_failure(
+    state: &AppState,
+    redis_url: &str,
+    target: &CheckTarget,
+) -> Option<&'static str> {
+    let lock_key = format!("avail:{}", target.hash);
+    state
+        .cache
+        .single_flight(&lock_key, || async {
+            let fkey = crate::http::play::failed_release_key(&target.download_url);
+            let Some(mark) = state.cache.get_string(redis_url, &fkey).await else {
+                return check_one(state, redis_url, target).await;
+            };
+            if crate::http::play::is_permanent_mark(&mark) {
+                return None;
+            }
+            let verdict = check(state, redis_url, target, true).await;
+            let unchanged =
+                state.cache.get_string(redis_url, &fkey).await.as_deref() == Some(mark.as_str());
+            if unchanged {
+                match verdict {
+                    Some(AVAIL_OK) => {
+                        state.cache.del(redis_url, &fkey).await;
+                        tracing::info!(
+                            hash = %target.hash,
+                            "[Availability] release is available; cleared failure mark"
+                        );
+                    }
+                    Some(AVAIL_MISSING) => {
+                        state
+                            .cache
+                            .set_string(
+                                redis_url,
+                                &fkey,
+                                crate::http::play::missing_message(),
+                                24 * 3600,
+                            )
+                            .await;
+                    }
+                    _ => {}
+                }
+            }
+            verdict
+        })
+        .await
+}
+
+/// Start rechecks in the background, at most once per minute per release.
+pub fn schedule_rechecks(state: Arc<AppState>, redis_url: String, targets: Vec<CheckTarget>) {
+    if !check_enabled() || targets.is_empty() {
+        return;
+    }
+    static RECENT: OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    > = OnceLock::new();
+    let recent = RECENT.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut targets_to_run = Vec::new();
+    {
+        let mut map = recent.lock().unwrap_or_else(|e| e.into_inner());
+        let now = std::time::Instant::now();
+        map.retain(|_, t| now.duration_since(*t) < Duration::from_secs(60));
+        for t in targets {
+            // Integration tests use separate in-process apps; key by database address as well.
+            let key = format!("{:p}:{}", Arc::as_ptr(&state.db), t.hash);
+            if let std::collections::hash_map::Entry::Vacant(e) = map.entry(key) {
+                e.insert(now);
+                targets_to_run.push(t);
+            }
+        }
+    }
+    for target in targets_to_run {
+        let state = state.clone();
+        let redis_url = redis_url.clone();
+        let sem = limiter().clone();
+        tokio::spawn(async move {
+            let Ok(_permit) = sem.acquire_owned().await else {
+                return;
+            };
+            recheck_failure(&state, &redis_url, &target).await;
         });
     }
 }
