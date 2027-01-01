@@ -22,6 +22,22 @@ pub struct SearchOptions {
     pub episode: Option<u32>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AlternateCopy {
+    pub guid: Option<String>,
+    #[serde(rename = "downloadUrl")]
+    pub download_url: String,
+    pub size: u64,
+    #[serde(rename = "fileName", default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indexer: Option<String>,
+    #[serde(default)]
+    pub age: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grabs: Option<i64>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SearchResult {
     pub guid: Option<String>,
@@ -35,6 +51,8 @@ pub struct SearchResult {
     pub age: i64,
     pub grabs: Option<i64>,
     pub protocol: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternates: Vec<AlternateCopy>,
 }
 
 /// Returns the results and whether every queried provider completed successfully.
@@ -93,4 +111,6 @@ async fn search_provider(
 mod filter;
 
 pub(crate) use filter::has_matching_result;
-pub use filter::{file_matches_episode, filter_and_dedupe, normalize_title, title_contains_name};
+pub use filter::{
+    dedupe_key, file_matches_episode, filter_and_dedupe, normalize_title, title_contains_name,
+};

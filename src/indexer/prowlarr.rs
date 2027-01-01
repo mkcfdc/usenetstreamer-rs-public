@@ -198,6 +198,7 @@ pub async fn search_prowlarr(
                             age: item.get("age").and_then(|v| v.as_i64()).unwrap_or(0),
                             grabs: item.get("grabs").and_then(|v| v.as_i64()),
                             protocol: Some("usenet".into()),
+                            alternates: Vec::new(),
                         })
                     })
                     .collect()

@@ -1,10 +1,12 @@
-//! Normalize titles, match episodes, and deduplicate indexer results.
+//! Normalize titles, match episodes, and deduplicate indexer results while retaining alternate copies.
 
 use regex::Regex;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use super::*;
+
+const MAX_ALTERNATES: usize = 3;
 
 pub fn normalize_title(title: &str) -> String {
     static RE_BRACKETS: OnceLock<Regex> = OnceLock::new();
@@ -24,6 +26,32 @@ pub fn normalize_title(title: &str) -> String {
             Regex::new(r"\b(repack|proper|internal|multi|dual|hdr|dv|atmos|subs|webrip|webdl|web-dl|bluray|uhd|remux|hevc|h265|x265|x264|avc|h264|10bit|2160p|1080p|720p|480p|576p|hdr10|dolby|vision)\b").unwrap()
         })
         .replace_all(&s, "");
+    RE_SPACES
+        .get_or_init(|| Regex::new(r"\s+").unwrap())
+        .replace_all(&s, " ")
+        .trim()
+        .to_string()
+}
+
+/// Deduplication key that preserves resolution, HDR/DV, codecs, source, REMUX, REPACK, and group.
+/// Only normalizes case, trailing container/nzb extension, brackets, punctuation, and whitespace
+/// so distinct encodes of the same title stay separate while identical releases across indexers merge.
+pub fn dedupe_key(title: &str) -> String {
+    static RE_EXT: OnceLock<Regex> = OnceLock::new();
+    static RE_BRACKETS: OnceLock<Regex> = OnceLock::new();
+    static RE_NON_ALNUM: OnceLock<Regex> = OnceLock::new();
+    static RE_SPACES: OnceLock<Regex> = OnceLock::new();
+
+    let s = title.trim().to_ascii_lowercase();
+    let s = RE_EXT
+        .get_or_init(|| Regex::new(r"\.(?:nzb|mkv|mp4|avi)$").unwrap())
+        .replace(&s, "");
+    let s = RE_BRACKETS
+        .get_or_init(|| Regex::new(r"[\[\](){}]").unwrap())
+        .replace_all(&s, " ");
+    let s = RE_NON_ALNUM
+        .get_or_init(|| Regex::new(r"[^a-z0-9]+").unwrap())
+        .replace_all(&s, " ");
     RE_SPACES
         .get_or_init(|| Regex::new(r"\s+").unwrap())
         .replace_all(&s, " ")
@@ -113,6 +141,69 @@ pub(crate) fn has_matching_result(raw: &[SearchResult], opts: &SearchOptions) ->
         .any(|item| matches_options(item, opts, false, &norm_name))
 }
 
+fn to_alternate(r: &SearchResult) -> AlternateCopy {
+    AlternateCopy {
+        guid: r.guid.clone(),
+        download_url: r.download_url.clone(),
+        size: r.size,
+        file_name: r.file_name.clone(),
+        indexer: r.indexer.clone(),
+        age: r.age,
+        grabs: r.grabs,
+    }
+}
+
+fn push_alternate(winner: &mut SearchResult, alt: AlternateCopy) {
+    if alt.download_url.is_empty() || alt.download_url == winner.download_url {
+        return;
+    }
+    if winner
+        .alternates
+        .iter()
+        .any(|existing| existing.download_url == alt.download_url)
+    {
+        return;
+    }
+    if winner.alternates.len() < MAX_ALTERNATES {
+        winner.alternates.push(alt);
+        return;
+    }
+    // Prefer keeping distinct indexers over duplicate copies from the winner's own indexer.
+    let winner_idx = winner.indexer.as_deref().unwrap_or("");
+    let alt_idx = alt.indexer.as_deref().unwrap_or("");
+    if !alt_idx.is_empty()
+        && !alt_idx.eq_ignore_ascii_case(winner_idx)
+        && !winner.alternates.iter().any(|e| {
+            e.indexer
+                .as_deref()
+                .is_some_and(|i| i.eq_ignore_ascii_case(alt_idx))
+        })
+    {
+        if let Some(pos) = winner.alternates.iter().position(|e| {
+            e.indexer
+                .as_deref()
+                .is_some_and(|i| i.eq_ignore_ascii_case(winner_idx))
+        }) {
+            winner.alternates[pos] = alt;
+        }
+    }
+}
+
+fn is_better_primary(
+    candidate: &SearchResult,
+    current: &SearchResult,
+    prefer_guid_sort: bool,
+) -> bool {
+    if prefer_guid_sort {
+        let cg = candidate.guid.as_deref().is_some_and(|g| !g.is_empty());
+        let eg = current.guid.as_deref().is_some_and(|g| !g.is_empty());
+        if cg != eg {
+            return cg;
+        }
+    }
+    candidate.size > current.size
+}
+
 pub fn filter_and_dedupe(
     raw: Vec<SearchResult>,
     opts: &SearchOptions,
@@ -125,15 +216,27 @@ pub fn filter_and_dedupe(
         .as_deref()
         .map(alphanumeric_lower)
         .unwrap_or_default();
-    for item in raw {
+    for mut item in raw {
         if !matches_options(&item, opts, allow_ep_word, &norm_name) {
             continue;
         }
-        let key = normalize_title(&item.title);
+        let key = dedupe_key(&item.title);
         match best.entry(key) {
             std::collections::hash_map::Entry::Occupied(mut e) => {
-                if e.get().size < item.size {
-                    e.insert(item);
+                if is_better_primary(&item, e.get(), prefer_guid_sort) {
+                    let old = e.insert(item);
+                    let winner = e.get_mut();
+                    push_alternate(winner, to_alternate(&old));
+                    for alt in old.alternates {
+                        push_alternate(winner, alt);
+                    }
+                } else {
+                    let winner = e.get_mut();
+                    let extra = std::mem::take(&mut item.alternates);
+                    push_alternate(winner, to_alternate(&item));
+                    for alt in extra {
+                        push_alternate(winner, alt);
+                    }
                 }
             }
             std::collections::hash_map::Entry::Vacant(e) => {

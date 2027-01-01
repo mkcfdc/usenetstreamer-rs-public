@@ -33,6 +33,11 @@ pub(super) const CONFIG_KEYS: &[(&str, bool)] = &[
     ("STREMIO_SERVER_URL", false),
     ("STREMIO_SERVER_PUBLIC_URL", false),
     ("PLAYBACK_MODE", false),
+    ("INDEXER_API_DAILY_LIMITS", false),
+    ("INDEXER_API_USER_RESERVE", false),
+    ("BACKGROUND_NZB_DAILY_LIMIT", false),
+    ("BACKGROUND_NZB_DAILY_LIMITS", false),
+    ("BACKGROUND_INDEXER_LIMIT_PERCENT", false),
 ];
 
 pub(crate) fn is_lan_ip(ip: std::net::IpAddr) -> bool {

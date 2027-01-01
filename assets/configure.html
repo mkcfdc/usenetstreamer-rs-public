@@ -75,6 +75,13 @@
         Usenet login to anyone who can reach this add-on. Use on a trusted LAN only.
       </div>
     </div>
+    <div class="grid" style="margin-top:14px;">
+      <div><label for="INDEXER_API_DAILY_LIMITS">INDEXER_API_DAILY_LIMITS (rolling 24h, optional)</label><input id="INDEXER_API_DAILY_LIMITS" type="text" placeholder="NZBGeek=100,NZBPlanet=50" /></div>
+      <div><label for="INDEXER_API_USER_RESERVE">INDEXER_API_USER_RESERVE (kept for user requests)</label><input id="INDEXER_API_USER_RESERVE" type="number" min="0" max="1000" /></div>
+      <div><label for="BACKGROUND_NZB_DAILY_LIMIT">BACKGROUND_NZB_DAILY_LIMIT (per indexer / day)</label><input id="BACKGROUND_NZB_DAILY_LIMIT" type="number" min="0" max="10000" /></div>
+      <div><label for="BACKGROUND_NZB_DAILY_LIMITS">BACKGROUND_NZB_DAILY_LIMITS (overrides)</label><input id="BACKGROUND_NZB_DAILY_LIMITS" type="text" placeholder="NZBGeek=50,NZBPlanet=20" /></div>
+      <div><label for="BACKGROUND_INDEXER_LIMIT_PERCENT">BACKGROUND_INDEXER_LIMIT_PERCENT (1-100)</label><input id="BACKGROUND_INDEXER_LIMIT_PERCENT" type="number" min="1" max="100" /></div>
+    </div>
     <div style="margin-top:14px;"><button class="btn" onclick="saveConfig()">Save Settings</button><span id="cfgMsg" class="msg"></span></div>
   </div>
 
@@ -106,6 +113,11 @@
   </div>
 
   <div class="card">
+    <h2>Compatibility Ranking &amp; Device Profiles (Fixed Table)</h2>
+    <p class="muted" id="rankingDesc">Releases are scored per device profile before selecting streams, availability checks, and prewarm. Incompatible releases are penalized, not hidden.</p>
+    <table><thead><tr><th>Rule</th><th>Score</th><th>Profiles</th></tr></thead><tbody id="rankingRows"></tbody></table>
+  </div>
+  <div class="card">
     <h2>NNTP Servers (Only for Official-Server Compatibility Mode)</h2>
     <div class="sub" style="margin-bottom:10px;">In Private Mode (default), configure NNTP credentials directly on <code>stremio-server-rs</code> instead.</div>
     <div class="grid">
@@ -121,7 +133,7 @@
   </div>
 </div>
 <script>
-const FIELDS = ["HTTPS_PORT","HTTPS_DISABLED","HTTPS_TLS_CERT","HTTPS_TLS_KEY","HTTPS_TLS_HOSTNAME","HTTPS_IP","ADDON_ID","ADDON_NAME","ADDON_BASE_URL","ADDON_SHARED_SECRET","REDIS_URL","INDEXING_METHOD","PROWLARR_URL","PROWLARR_API_KEY","NZBHYDRA_URL","NZBHYDRA_API_KEY","NZB_CHECK_URL","NZB_CHECK_API_KEY"];
+const FIELDS = ["HTTPS_PORT","HTTPS_DISABLED","HTTPS_TLS_CERT","HTTPS_TLS_KEY","HTTPS_TLS_HOSTNAME","HTTPS_IP","ADDON_ID","ADDON_NAME","ADDON_BASE_URL","ADDON_SHARED_SECRET","REDIS_URL","INDEXING_METHOD","PROWLARR_URL","PROWLARR_API_KEY","NZBHYDRA_URL","NZBHYDRA_API_KEY","NZB_CHECK_URL","NZB_CHECK_API_KEY","INDEXER_API_DAILY_LIMITS","INDEXER_API_USER_RESERVE","BACKGROUND_NZB_DAILY_LIMIT","BACKGROUND_NZB_DAILY_LIMITS","BACKGROUND_INDEXER_LIMIT_PERCENT"];
 async function loadAll() {
   const [cfg, idxs, nntps, h] = await Promise.all([
     fetch("/api/config").then(r=>r.json()),
@@ -151,6 +163,12 @@ async function loadAll() {
     '<button class="btn sec" onclick="toggleIdx('+i.id+','+(i.enabled?0:1)+')">'+(i.enabled?'Enabled':'Disabled')+'</button></td><td>'+
     '<button class="btn err" onclick="delIdx('+i.id+')">Remove</button></td></tr>'
   ).join("");
+
+  if (cfg.rankingTable && Array.isArray(cfg.rankingTable.weights)) {
+    document.getElementById("rankingRows").innerHTML = cfg.rankingTable.weights.map(w =>
+      '<tr><td>'+esc(w.rule)+'</td><td>'+esc(w.score)+'</td><td>'+esc(w.profiles)+'</td></tr>'
+    ).join("");
+  }
 
   document.getElementById("nntpRows").innerHTML = nntps.map(n =>
     '<tr><td>'+esc(n.name)+'</td><td>'+esc(n.host)+':'+n.port+'</td><td>'+(n.has_credentials?'••••••••':'none')+'</td><td>'+

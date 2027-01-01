@@ -56,8 +56,13 @@ pub struct StoredStreamMeta {
 
 pub(super) struct RankedCandidate {
     pub(super) result: SearchResult,
+    pub(super) parsed: crate::release::ParsedRelease,
     pub(super) extracted_guid: String,
     pub(super) is_complete: Option<bool>,
+    pub(super) bad_label: Option<&'static str>,
+    pub(super) avail: Option<String>,
+    pub(super) ready: bool,
+    pub(super) score: i32,
 }
 
 #[derive(Serialize)]

@@ -183,6 +183,7 @@ pub async fn search_hydra(
                 age,
                 grabs: None,
                 protocol: Some("usenet".into()),
+                alternates: Vec::new(),
             })
         })
         .collect();

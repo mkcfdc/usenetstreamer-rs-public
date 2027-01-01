@@ -1,4 +1,4 @@
-//! Persistent per-indexer daily budget for background NZB downloads.
+//! Persistent per-indexer budget for background NZB downloads and API searches.
 
 use super::Db;
 use regex::Regex;
@@ -8,8 +8,14 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApiRequestKind {
+    User,
+    Background,
+}
+
 #[derive(Clone, Debug)]
-pub(crate) struct BudgetKey {
+pub struct BudgetKey {
     key: String,
     name: String,
     pub(crate) backoff: Vec<String>,
@@ -24,6 +30,8 @@ pub(crate) struct Quota {
     remaining: Option<u64>,
 }
 
+const ROLLING_WINDOW_SECS: i64 = 86_400;
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Usage {
@@ -33,6 +41,7 @@ struct Usage {
     playback: u64,
     api_local: u64,
     grabs_local: u64,
+    api_timestamps: Vec<i64>,
     api: Quota,
     grabs: Quota,
     generic: Quota,
@@ -53,8 +62,12 @@ impl Reported {
     }
 }
 
+fn now_secs() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
 fn today() -> i64 {
-    chrono::Utc::now().timestamp().div_euclid(86_400)
+    now_secs().div_euclid(86_400)
 }
 
 fn normalize(s: &str) -> String {
@@ -267,6 +280,72 @@ impl Usage {
         }
     }
 
+    fn prune_api_window(&mut self, now: i64) {
+        let cutoff = now.saturating_sub(ROLLING_WINDOW_SECS);
+        self.api_timestamps.retain(|&ts| ts > cutoff);
+    }
+
+    fn rolling_api_used(&self, now: i64) -> u64 {
+        let cutoff = now.saturating_sub(ROLLING_WINDOW_SECS);
+        self.api_timestamps
+            .iter()
+            .filter(|&&ts| ts > cutoff)
+            .count() as u64
+    }
+
+    /// Remaining API searches under configured per-indexer and reported limits.
+    /// Uses a rolling 24-hour window when the indexer does not report its own counter/reset.
+    fn api_remaining(
+        &self,
+        now: i64,
+        configured_limit: Option<u64>,
+        user_reserve: u64,
+        kind: ApiRequestKind,
+    ) -> (Option<u64>, Option<&'static str>) {
+        let rolling = self.rolling_api_used(now);
+        let effective_used = self.api.current.unwrap_or(rolling).max(rolling);
+        let mut best_limit: Option<u64> = None;
+        let mut best_rem: Option<u64> = None;
+        let mut reason: Option<&'static str> = None;
+
+        let mut check_cap = |cap: u64, used: u64, cap_reason: &'static str| {
+            let raw_left = cap.saturating_sub(used);
+            let effective_left = match kind {
+                ApiRequestKind::User => raw_left,
+                ApiRequestKind::Background => raw_left.saturating_sub(user_reserve),
+            };
+            if best_limit.is_none() || Some(cap) < best_limit {
+                best_limit = Some(cap);
+            }
+            if best_rem.is_none() || Some(effective_left) < best_rem {
+                best_rem = Some(effective_left);
+                if effective_left == 0 {
+                    reason = Some(match kind {
+                        ApiRequestKind::User => cap_reason,
+                        ApiRequestKind::Background if raw_left > 0 => "indexer-api-user-reserve",
+                        ApiRequestKind::Background => cap_reason,
+                    });
+                }
+            }
+        };
+
+        if let Some(cfg_max) = configured_limit {
+            check_cap(cfg_max, effective_used, "indexer-api-limit");
+        }
+        if let Some(rep_max) = self.api.max {
+            check_cap(rep_max, self.api.used(rolling), "indexer-api-limit");
+        }
+        if let Some(gen_max) = self.generic.max {
+            check_cap(
+                gen_max,
+                self.generic.used(rolling.saturating_add(self.grabs_local)),
+                "indexer-rate-limit",
+            );
+        }
+
+        (best_rem, reason)
+    }
+
     fn remaining(&self, limit: u64, pct: u64) -> (u64, Option<&'static str>) {
         let mut remaining = limit.saturating_sub(self.background);
         let mut reason = (remaining == 0).then_some("daily-budget");
@@ -334,7 +413,7 @@ fn save(conn: &Connection, key: &BudgetKey, u: &Usage) -> Result<(), String> {
 }
 
 impl BudgetKey {
-    pub(crate) fn indexer(i: &crate::db::Indexer) -> Self {
+    pub fn indexer(i: &crate::db::Indexer) -> Self {
         let base = i.url.trim_end_matches('/');
         Self {
             key: crate::cache::md5_hex(&format!("indexer:{}:{}", i.id, base)),
@@ -417,6 +496,8 @@ struct Limits {
     default: u64,
     per: BTreeMap<String, u64>,
     pct: u64,
+    api_per: BTreeMap<String, u64>,
+    api_user_reserve: u64,
 }
 
 impl Limits {
@@ -445,13 +526,36 @@ impl Limits {
             .parse::<u64>()
             .unwrap_or(80)
             .clamp(1, 100);
-        Self { default, per, pct }
+        let api_per = overrides(&db.get_or_set_setting(
+            "INDEXER_API_DAILY_LIMITS",
+            "",
+            "Optional per-indexer API search limits per rolling 24h, e.g. NZBGeek=100,NZBPlanet=50",
+        ));
+        let api_user_reserve = db
+            .get_or_set_setting(
+                "INDEXER_API_USER_RESERVE",
+                "5",
+                "API searches per indexer kept exclusively for user requests",
+            )
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(5);
+        Self {
+            default,
+            per,
+            pct,
+            api_per,
+            api_user_reserve,
+        }
     }
     fn for_name(&self, name: &str) -> u64 {
         self.per
             .get(&name.to_lowercase())
             .copied()
             .unwrap_or(self.default)
+    }
+    fn api_for_name(&self, name: &str) -> Option<u64> {
+        self.api_per.get(&name.to_lowercase()).copied()
     }
 }
 
@@ -519,8 +623,44 @@ impl Db {
         });
     }
 
+    /// Atomically reserve one indexer API search under the SQLite lock.
+    /// Enforces configured per-indexer limits and reported indexer limits using a
+    /// rolling 24-hour window when reset time is unknown, keeping the last
+    /// `INDEXER_API_USER_RESERVE` searches for user requests.
+    pub fn reserve_indexer_api(&self, key: &BudgetKey, kind: ApiRequestKind) -> Result<(), String> {
+        self.reserve_indexer_api_at(key, kind, now_secs())
+    }
+
+    pub fn reserve_indexer_api_at(
+        &self,
+        key: &BudgetKey,
+        kind: ApiRequestKind,
+        now: i64,
+    ) -> Result<(), String> {
+        let limits = Limits::read(self);
+        let configured_limit = limits.api_for_name(&key.name);
+        let result = self.budget_update(key, |u| {
+            u.prune_api_window(now);
+            let (rem, reason) =
+                u.api_remaining(now, configured_limit, limits.api_user_reserve, kind);
+            if rem == Some(0) {
+                return Err(reason.unwrap_or("indexer-api-limit").to_string());
+            }
+            u.api_timestamps.push(now);
+            u.api_local += 1;
+            u.api.increment();
+            u.generic.increment();
+            Ok(())
+        });
+        result.map(|_| ())
+    }
+
+    #[allow(dead_code)]
     pub(crate) fn record_indexer_api(&self, key: &BudgetKey) {
+        let now = now_secs();
         let _ = self.budget_update(key, |u| {
+            u.prune_api_window(now);
+            u.api_timestamps.push(now);
             u.api_local += 1;
             u.api.increment();
             u.generic.increment();
@@ -533,7 +673,15 @@ impl Db {
             return;
         }
         let _ = self.budget_update(key, |u| {
+            let prev_api_cur = u.api.current;
             u.api.merge(&reported.api);
+            // If the indexer's reported counter dropped, its quota window has reset.
+            if let (Some(prev), Some(curr)) = (prev_api_cur, u.api.current) {
+                if curr < prev {
+                    u.api_timestamps.clear();
+                    u.api_local = curr;
+                }
+            }
             u.grabs.merge(&reported.grabs);
             u.generic.merge(&reported.generic);
             Ok(())
@@ -581,12 +729,23 @@ impl Db {
                     out.push(json!({"indexer":k.name,"remaining":0,"blocked":"storage-error"}));
                     continue;
                 };
+                let now = now_secs();
                 let limit = limits.for_name(&k.name);
                 let (mut remaining, mut blocked) = u.remaining(limit, limits.pct);
                 if k.in_backoff() {
                     remaining = 0;
                     blocked = Some("backoff");
                 }
+                let api_cfg = limits.api_for_name(&k.name);
+                let api_used = u.api.current.unwrap_or_else(|| u.rolling_api_used(now));
+                let (api_rem, api_blocked) =
+                    u.api_remaining(now, api_cfg, limits.api_user_reserve, ApiRequestKind::User);
+                let effective_api_limit = match (api_cfg, u.api.max) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => u.generic.max,
+                };
                 out.push(json!({
                     "indexer": k.name,
                     "backgroundFetches": u.background,
@@ -594,6 +753,11 @@ impl Db {
                     "dailyLimit": limit,
                     "remaining": remaining,
                     "blocked": blocked,
+                    "apiUsed": api_used,
+                    "apiLimit": effective_api_limit,
+                    "apiRemaining": api_rem,
+                    "apiBlocked": api_blocked,
+                    "apiWindow": "rolling-24h",
                     "reportedApi": u.api,
                     "reportedGrabs": u.grabs,
                     "reportedRateLimit": u.generic,
@@ -602,6 +766,8 @@ impl Db {
         }
         json!({
             "reset": "00:00 UTC",
+            "apiWindow": "rolling-24h",
+            "apiUserReserve": limits.api_user_reserve,
             "reportedLimitPercent": limits.pct,
             "indexers": out,
         })

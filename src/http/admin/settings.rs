@@ -44,6 +44,12 @@ pub async fn get_config(State(state): State<Arc<AppState>>) -> Response {
         "STREMIO_SERVER_URL": state.db.get_or_set_setting("STREMIO_SERVER_URL", crate::http::play::DEFAULT_SERVER_URL, "Streaming server playback configuration"),
         "STREMIO_SERVER_PUBLIC_URL": state.db.get_or_set_setting("STREMIO_SERVER_PUBLIC_URL", "", "Streaming server playback configuration"),
         "PLAYBACK_MODE": state.db.get_or_set_setting("PLAYBACK_MODE", "redirect", "Streaming server playback configuration"),
+        "INDEXER_API_DAILY_LIMITS": state.db.get_or_set_setting("INDEXER_API_DAILY_LIMITS", "", "Optional per-indexer API search limits per rolling 24h, e.g. NZBGeek=100,NZBPlanet=50"),
+        "INDEXER_API_USER_RESERVE": state.db.get_or_set_setting("INDEXER_API_USER_RESERVE", "5", "API searches per indexer kept exclusively for user requests"),
+        "BACKGROUND_NZB_DAILY_LIMIT": state.db.get_or_set_setting("BACKGROUND_NZB_DAILY_LIMIT", "50", "Background NZB downloads per indexer per UTC day; 0 disables them"),
+        "BACKGROUND_NZB_DAILY_LIMITS": state.db.get_or_set_setting("BACKGROUND_NZB_DAILY_LIMITS", "", "Per-indexer background limits, e.g. NZBGeek=50,NZBPlanet=20"),
+        "BACKGROUND_INDEXER_LIMIT_PERCENT": state.db.get_or_set_setting("BACKGROUND_INDEXER_LIMIT_PERCENT", "80", "Stop background NZB downloads at this percentage of reported indexer limits"),
+        "rankingTable": crate::release::ranking_table_json(),
         "lockedKeys": locked,
         "presets": [
             { "name": "NZBGeek", "url": "https://api.nzbgeek.info" },

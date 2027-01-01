@@ -229,7 +229,16 @@ pub(super) async fn fetch_remote(
             req = req.header("Accept", "application/rss+xml, application/xml, text/xml");
         }
         let budget_key = crate::db::BudgetKey::indexer(indexer);
-        db.record_indexer_api(&budget_key);
+        if let Err(reason) = db.reserve_indexer_api(&budget_key, crate::db::ApiRequestKind::User) {
+            crate::http::trace::indexer_status("budget");
+            tracing::warn!(
+                indexer = %indexer.name,
+                reason = %reason,
+                "[Indexer budget] skipping search; API limit reached"
+            );
+            crate::indexer::status::mark_failed();
+            return Vec::new();
+        }
         let resp = match req.send().await {
             Ok(r) => r,
             Err(e) => {
@@ -332,6 +341,7 @@ pub(super) async fn fetch_remote(
                 age: parse_age_days(item, now),
                 grabs: item.get("grabs").and_then(|v| v.as_i64()),
                 protocol: Some("usenet".into()),
+                alternates: Vec::new(),
             })
         })
         .collect()

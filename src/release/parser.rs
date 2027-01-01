@@ -54,9 +54,12 @@ pub struct ParsedRelease {
     pub source: Option<String>,
     pub video_codec: Option<String>,
     pub audio_codec: Option<String>,
+    pub audio_codecs: Vec<String>,
     pub audio_channels: Option<String>,
     pub dolby_vision: bool,
     pub hdr: bool,
+    pub bit_depth: Option<u8>,
+    pub is_cam: bool,
     pub group: Option<String>,
     pub season: Option<u32>,
     pub episode: Option<u32>,
@@ -94,9 +97,16 @@ pub fn parse_release(raw_title: &str, is_series: bool) -> ParsedRelease {
         .captures(raw_title)
         .map(|c| c[1].to_ascii_uppercase());
 
-    let audio_codec = regexes::RE_ACODEC
-        .captures(raw_title)
-        .map(|c| c[1].to_ascii_uppercase());
+    let mut audio_codecs: Vec<String> = Vec::new();
+    for cap in regexes::RE_ACODEC.captures_iter(raw_title) {
+        if let Some(m) = cap.get(1).or_else(|| cap.get(2)) {
+            let norm = m.as_str().to_ascii_uppercase();
+            if !audio_codecs.contains(&norm) {
+                audio_codecs.push(norm);
+            }
+        }
+    }
+    let audio_codec = audio_codecs.first().cloned();
 
     let audio_channels = regexes::RE_ACHAN
         .captures(raw_title)
@@ -104,6 +114,15 @@ pub fn parse_release(raw_title: &str, is_series: bool) -> ParsedRelease {
 
     let dolby_vision = regexes::RE_DV.is_match(raw_title);
     let hdr = regexes::RE_HDR.is_match(raw_title);
+    let bit_depth = regexes::RE_BIT_DEPTH
+        .captures(raw_title)
+        .map(|c| {
+            c.get(1)
+                .and_then(|m| m.as_str().parse::<u8>().ok())
+                .unwrap_or(10)
+        })
+        .or_else(|| regexes::RE_HDR10.is_match(raw_title).then_some(10));
+    let is_cam = regexes::RE_CAM.is_match(raw_title);
 
     let group = regexes::RE_GROUP
         .captures(raw_title)
@@ -144,9 +163,12 @@ pub fn parse_release(raw_title: &str, is_series: bool) -> ParsedRelease {
         source,
         video_codec,
         audio_codec,
+        audio_codecs,
         audio_channels,
         dolby_vision,
         hdr,
+        bit_depth,
+        is_cam,
         group,
         season,
         episode,

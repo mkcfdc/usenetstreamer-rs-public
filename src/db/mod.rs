@@ -79,6 +79,7 @@ impl Db {
 
 mod budget;
 pub(crate) use budget::*;
+pub use budget::{ApiRequestKind, BudgetKey};
 mod indexers;
 mod models;
 mod nntp;
