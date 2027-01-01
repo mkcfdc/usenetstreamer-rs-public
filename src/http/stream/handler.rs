@@ -6,7 +6,7 @@ use crate::http::check_maintenance;
 use crate::indexer::{AlternateCopy, SearchResult};
 use crate::nzbcheck::{check_nzb_batch, NzbCheckItem};
 use crate::release::{
-    detect_device_profile, extract_guid_from_url, format_video_card, parse_release,
+    binge_group, detect_device_profile, extract_guid_from_url, format_video_card, parse_release,
     parse_requested_id, resolution_icon, resolution_label, resolution_rank_for_profile,
     score_release, CardOptions, DeviceProfile, ParsedRelease, ScoreInput,
 };
@@ -40,6 +40,7 @@ fn apply_alternate(base: &SearchResult, alt: &AlternateCopy) -> SearchResult {
 
 /// Hook for future alternate stream variants (e.g. a server-side HDR10 remux entry for DV releases).
 /// Returns any additional `StremioStream` entries to emit immediately after the primary stream.
+/// A variant that changes the dynamic range must set its own `bingeGroup` for the output format.
 fn extra_stream_variants(
     _parsed: &ParsedRelease,
     _primary: &StremioStream,
@@ -522,13 +523,13 @@ pub async fn stream_handler(
                 name.push_str(&label);
                 name
             },
-            title: card,
+            description: card,
             url: (!official_compat).then(|| format!("{}/play/{}", addon_base, token)),
             nzb_url: official_compat.then(|| format!("{}/nzb/{}.nzb", addon_base, token)),
             servers: compat_servers.clone(),
             size: cand.result.size,
             behavior_hints: StreamBehaviorHints {
-                binge_group: format!("nzb-{}", resolution_label(&cand.parsed.resolution)),
+                binge_group: binge_group(&cand.parsed),
                 not_web_ready: official_compat || !web_ready,
                 filename: (!official_compat).then_some(filename),
                 video_size: (!official_compat && cand.result.size > 0).then_some(cand.result.size),

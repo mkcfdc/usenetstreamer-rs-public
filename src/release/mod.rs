@@ -6,8 +6,8 @@ mod ranking;
 
 pub(crate) use format::regexes;
 pub use format::{
-    extract_guid_from_url, format_video_card, resolution_icon, resolution_label, resolution_rank,
-    CardOptions,
+    binge_group, extract_guid_from_url, format_video_card, resolution_icon, resolution_label,
+    resolution_rank, CardOptions,
 };
 pub(crate) use parser::detect_resolution;
 pub use parser::{parse_release, parse_requested_id, ParsedRelease, RequestedEpisode};

@@ -22,6 +22,7 @@ pub(super) struct StreamBehaviorHints {
 pub(super) struct StremioStream {
     #[serde(rename = "behaviorHints")]
     pub(super) behavior_hints: StreamBehaviorHints,
+    pub(super) description: String,
     pub(super) name: String,
     #[serde(rename = "nzbUrl", skip_serializing_if = "Option::is_none")]
     pub(super) nzb_url: Option<String>,
@@ -30,7 +31,6 @@ pub(super) struct StremioStream {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) servers: Option<Vec<String>>,
     pub(super) size: u64,
-    pub(super) title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) url: Option<String>,
 }

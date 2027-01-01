@@ -186,6 +186,21 @@ See [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
 - Releases confirmed unavailable on all providers, or that failed permanently (missing articles, corrupted data, unreadable or unsupported archives, sample only), are omitted from the list for 24 hours.
 - A release interrupted for a transient or unknown reason is shown last while it is rechecked in the background. It returns to normal if the check succeeds and is hidden if articles are missing. Closing the player or seeking never marks a release as failed.
 
+### Auto-play next episode (`behaviorHints.bingeGroup`)
+
+Official Stremio apps auto-play the next episode from a stream with exactly the same `behaviorHints.bingeGroup`. The group is case-sensitive and has the stable format `nzb-{resolution}-{dynamic range}`. It is the same for every device profile.
+
+- **Resolution**: `4K` (2160p), `1080p`, `720p`, `576p`, `540p`, `480p`, `360p`, or `Unknown`.
+- **Dynamic range**, parsed from the release title:
+  - `DV`: Dolby Vision only.
+  - `DV-HDR10`: Dolby Vision with an HDR fallback.
+  - `HDR10`: HDR without Dolby Vision, including HDR, HDR10, HDR10+ and HLG.
+  - `SDR`: no HDR or Dolby Vision marker in the release title.
+
+Examples: `nzb-4K-DV`, `nzb-4K-DV-HDR10`, `nzb-4K-HDR10`, `nzb-4K-SDR`, `nzb-1080p-SDR`. Previously the group contained only the resolution (for example `nzb-2160P`).
+
+The stream details are returned in the canonical `description` field (previously the legacy `title` field), with unchanged content.
+
 ## Background availability checks and API budget
 
 - Background checks omit `sample` by default and use the streaming server's default (20 segments). Set `AVAIL_CHECK_SAMPLES` to override it.

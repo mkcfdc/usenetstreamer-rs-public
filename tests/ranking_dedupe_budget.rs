@@ -592,9 +592,23 @@ async fn end_to_end_ranking_alternates_check_order_and_search_budget_blocking() 
         .unwrap();
     let streams = resp["streams"].as_array().unwrap();
     assert_eq!(streams.len(), 5);
+    let groups: Vec<&str> = streams
+        .iter()
+        .map(|s| s["behaviorHints"]["bingeGroup"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            "nzb-4K-HDR10",
+            "nzb-4K-DV-HDR10",
+            "nzb-4K-DV",
+            "nzb-1080p-SDR",
+            "nzb-720p-SDR"
+        ]
+    );
     let titles: Vec<&str> = streams
         .iter()
-        .map(|s| s["title"].as_str().unwrap())
+        .map(|s| s["description"].as_str().unwrap())
         .collect();
     assert!(
         titles[0].contains("HDR") && !titles[0].contains("DV"),

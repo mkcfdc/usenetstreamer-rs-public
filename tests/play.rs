@@ -96,7 +96,8 @@ fn assert_stremio_stream(s: &Value) {
     let u = url::Url::parse(s["url"].as_str().unwrap()).unwrap();
     assert!(matches!(u.scheme(), "http" | "https"));
     assert!(s["name"].is_string());
-    assert!(s["title"].is_string());
+    assert!(s["description"].is_string());
+    assert!(s.get("title").is_none());
     let h = s["behaviorHints"].as_object().unwrap();
     assert!(h["bingeGroup"].is_string());
     assert!(h["notWebReady"].is_boolean());
@@ -201,7 +202,7 @@ async fn private_streams_play_with_redirect_proxy_and_range() {
     let public = s["url"].as_str().unwrap();
     assert!(public.starts_with("https://addon.example/play/"));
     assert!(!response.to_string().contains("PRIVATE"));
-    assert_eq!(s["behaviorHints"]["bingeGroup"], "nzb-2160P");
+    assert_eq!(s["behaviorHints"]["bingeGroup"], "nzb-4K-SDR");
     let token = public.rsplit('/').next().unwrap();
     let play = format!("{}/play/{}", base, token);
 

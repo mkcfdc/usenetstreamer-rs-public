@@ -30,6 +30,36 @@ pub fn resolution_label(resolution: &str) -> String {
     pretty.to_string()
 }
 
+/// Stable auto-play group: `nzb-{resolution}-{dynamic range}`.
+/// Depends only on the parsed release, never on the device profile or availability.
+pub fn binge_group(parsed: &ParsedRelease) -> String {
+    let r = lowercase(&parsed.resolution);
+    let resolution = if r.contains("4k") || r.contains("2160") {
+        "4K"
+    } else if r.contains("1080") {
+        "1080p"
+    } else if r.contains("720") {
+        "720p"
+    } else if r.contains("576") {
+        "576p"
+    } else if r.contains("540") {
+        "540p"
+    } else if r.contains("480") {
+        "480p"
+    } else if r.contains("360") {
+        "360p"
+    } else {
+        "Unknown"
+    };
+    let range = match (parsed.dolby_vision, parsed.hdr) {
+        (true, false) => "DV",
+        (true, true) => "DV-HDR10",
+        (false, true) => "HDR10",
+        (false, false) => "SDR",
+    };
+    format!("nzb-{}-{}", resolution, range)
+}
+
 pub fn resolution_rank(resolution: &str) -> u8 {
     let r = lowercase(resolution);
     if r.contains("4k") || r.contains("2160") || r.contains("uhd") {
@@ -211,5 +241,58 @@ $(pub static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($pattern).unwr
     RE_TOK = r"[A-Za-z]+";
     RE_GUID = r"[?&]guid=([^&]+)";
     RE_LAST = r"/([^/?#]+)$";
+    }
+}
+
+#[cfg(test)]
+mod binge_group_tests {
+    use crate::release::{binge_group, parse_release};
+
+    #[test]
+    fn separates_dynamic_ranges_and_normalizes_resolution() {
+        let cases = [
+            ("Show.S01E01.2160p.WEB-DL.DV.HEVC-GRP", "nzb-4K-DV"),
+            (
+                "Show.S01E01.2160p.WEB-DL.Dolby.Vision.HEVC-GRP",
+                "nzb-4K-DV",
+            ),
+            (
+                "Show.S01E01.2160p.WEB-DL.DoVi.HDR10.HEVC-GRP",
+                "nzb-4K-DV-HDR10",
+            ),
+            (
+                "Show.S01E01.2160p.WEB-DL.DV.HDR10+.HEVC-GRP",
+                "nzb-4K-DV-HDR10",
+            ),
+            ("Show.S01E01.2160p.WEB-DL.HDR10.HEVC-GRP", "nzb-4K-HDR10"),
+            ("Show.S01E01.2160p.WEB-DL.HDR10+.HEVC-GRP", "nzb-4K-HDR10"),
+            ("Show.S01E01.2160p.WEB-DL.HDR.HEVC-GRP", "nzb-4K-HDR10"),
+            ("Show.S01E01.2160p.WEB-DL.HLG.HEVC-GRP", "nzb-4K-HDR10"),
+            ("Show.S01E01.2160p.WEB-DL.HEVC-GRP", "nzb-4K-SDR"),
+            ("Show.S01E01.1080p.WEB-DL.H264-GRP", "nzb-1080p-SDR"),
+            ("Show.S01E01.1080p.WEB-DL.DV.HEVC-GRP", "nzb-1080p-DV"),
+            ("Show.S01E01.720p.WEB-DL.H264-GRP", "nzb-720p-SDR"),
+            ("Show.S01E01.480p.WEB-DL.H264-GRP", "nzb-480p-SDR"),
+            ("Show.S01E01.HEVC-GRP", "nzb-Unknown-SDR"),
+        ];
+        for (title, expected) in cases {
+            assert_eq!(
+                binge_group(&parse_release(title, true)),
+                expected,
+                "{title}"
+            );
+        }
+        let mut alias = parse_release("Show.S01E01.2160p.WEB-DL.HDR10-GRP", true);
+        alias.resolution = "2160P".into();
+        assert_eq!(binge_group(&alias), "nzb-4K-HDR10");
+    }
+
+    #[test]
+    fn stays_stable_across_episodes_and_release_groups() {
+        let a = parse_release("Show.S01E01.2160p.WEB-DL.HDR10.HEVC-AAA", true);
+        let b = parse_release("Show.S01E02.2160p.BluRay.HDR10.x265-BBB", true);
+        let c = parse_release("Show.S01E02.2160p.WEB-DL.DV.HEVC-AAA", true);
+        assert_eq!(binge_group(&a), binge_group(&b));
+        assert_ne!(binge_group(&a), binge_group(&c));
     }
 }

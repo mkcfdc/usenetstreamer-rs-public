@@ -315,7 +315,7 @@ async fn uncertain_failures_are_rechecked_and_permanent_ones_dropped() {
         .unwrap()
         .contains("fifth"));
     for s in &list[1..] {
-        assert!(s["title"]
+        assert!(s["description"]
             .as_str()
             .unwrap()
             .starts_with("Previously failed to play"));
@@ -344,7 +344,7 @@ async fn uncertain_failures_are_rechecked_and_permanent_ones_dropped() {
     assert_eq!(list.len(), 2);
     assert!(badge(&list, 0));
     assert!(find(&list, 1).is_none());
-    assert!(!find(&list, 0).unwrap()["title"]
+    assert!(!find(&list, 0).unwrap()["description"]
         .as_str()
         .unwrap()
         .contains("Previously failed"));
