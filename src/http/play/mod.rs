@@ -8,6 +8,7 @@ use failures::failed_key;
 pub(in crate::http) use failures::failed_release_key;
 use failures::failure;
 use failures::playback_error;
+use failures::record_midstream_failure;
 use failures::upstream_failure;
 use failures::PLAYBACK_START_TIMEOUT;
 pub use proxy::play_handler;

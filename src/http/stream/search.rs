@@ -1,7 +1,7 @@
 //! Look up cached or fresh search results for a requested movie or episode.
 
-use crate::cache::{keys, SEARCH_TTL_SEC};
-use crate::indexer::{search_indexers, SearchOptions, SearchResult};
+use crate::cache::{keys, PARTIAL_SEARCH_TTL_SEC, SEARCH_TTL_SEC};
+use crate::indexer::{search_indexers_with_outcome, SearchOptions, SearchResult};
 use crate::metadata::get_media_metadata;
 use crate::AppState;
 use std::sync::Arc;
@@ -78,16 +78,26 @@ pub(super) async fn find_releases(
                     season: req_info.season,
                     episode: req_info.episode,
                 };
-                let (found, complete) =
-                    search_indexers(&state.http, &state.cfg, &state.db, &opts).await;
-                if complete {
+                let (found, outcome) =
+                    search_indexers_with_outcome(&state.http, &state.cfg, &state.db, &opts).await;
+                if outcome.all_succeeded {
                     state
                         .cache
                         .set_json(&redis_url, &search_key, &found, SEARCH_TTL_SEC)
                         .await;
+                } else if outcome.cacheable_partial && !found.is_empty() {
+                    tracing::info!(
+                        results = found.len(),
+                        ttl_sec = PARTIAL_SEARCH_TTL_SEC,
+                        "[Search] Partial indexer search succeeded; caching combined results with shorter TTL"
+                    );
+                    state
+                        .cache
+                        .set_json(&redis_url, &search_key, &found, PARTIAL_SEARCH_TTL_SEC)
+                        .await;
                 } else {
                     tracing::warn!(
-                        "[Search] Incomplete indexer search; combined result not cached"
+                        "[Search] Incomplete indexer search with no usable results; not cached"
                     );
                 }
                 found

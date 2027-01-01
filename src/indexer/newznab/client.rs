@@ -58,14 +58,120 @@ pub(super) fn parse_age_days(item: &Value, now: DateTime<Utc>) -> i64 {
     0
 }
 
+enum DecodeOutcome {
+    Data(Value),
+    EmptyOk,
+    RetryXml,
+    RateLimited,
+    Error,
+}
+
+fn decode_response(
+    indexer_name: &str,
+    status: reqwest::StatusCode,
+    trimmed: &str,
+    allow_xml_retry: bool,
+) -> DecodeOutcome {
+    if trimmed.starts_with('<') {
+        if let Some((code, desc)) = xml_error(trimmed) {
+            let limited = code == "429" || crate::indexer::status::is_limit_text(&desc);
+            tracing::warn!(
+                "[{}] Newznab error {}: {}",
+                indexer_name,
+                safe_code(&code),
+                safe_error(&desc)
+            );
+            return if limited {
+                DecodeOutcome::RateLimited
+            } else {
+                DecodeOutcome::Error
+            };
+        }
+        if !status.is_success() {
+            let limited = crate::indexer::status::is_limit_text(trimmed);
+            tracing::warn!("[{}] Newznab HTTP {}", indexer_name, status.as_u16());
+            return if limited {
+                DecodeOutcome::RateLimited
+            } else {
+                DecodeOutcome::Error
+            };
+        }
+        match parse_newznab_xml(trimmed) {
+            Some(v) => DecodeOutcome::Data(v),
+            None => {
+                let lower = trimmed.to_ascii_lowercase();
+                if (lower.contains("<rss") || lower.contains("<channel"))
+                    && lower.contains("</channel>")
+                {
+                    return DecodeOutcome::EmptyOk;
+                }
+                tracing::warn!("[{}] Newznab XML response is invalid", indexer_name);
+                DecodeOutcome::Error
+            }
+        }
+    } else {
+        let parsed = serde_json::from_str::<Value>(trimmed);
+        if let Ok(v) = &parsed {
+            if let Some(err) = v.get("error") {
+                let desc = err.to_string();
+                let limited = crate::indexer::status::is_limit_text(&desc);
+                tracing::warn!("[{}] Newznab returned an API error", indexer_name);
+                return if limited {
+                    DecodeOutcome::RateLimited
+                } else {
+                    DecodeOutcome::Error
+                };
+            }
+        }
+        if !status.is_success() {
+            let limited = crate::indexer::status::is_limit_text(trimmed);
+            tracing::warn!("[{}] Newznab HTTP {}", indexer_name, status.as_u16());
+            return if limited {
+                DecodeOutcome::RateLimited
+            } else {
+                DecodeOutcome::Error
+            };
+        }
+        match parsed {
+            Ok(v) if v.get("channel").is_some_and(|c| c.is_object()) => DecodeOutcome::Data(v),
+            // NNTmux / DrunkenSlug JSON format often places `item` at top level or omits `channel` when empty.
+            Ok(v) if v.get("item").is_some() => {
+                DecodeOutcome::Data(serde_json::json!({ "channel": { "item": v["item"] } }))
+            }
+            Ok(v) if v.get("@attributes").is_some() && v.get("channel").is_none() => {
+                DecodeOutcome::EmptyOk
+            }
+            Ok(v)
+                if v.get("channel")
+                    .and_then(|c| c.as_array())
+                    .is_some_and(|a| a.is_empty()) =>
+            {
+                DecodeOutcome::EmptyOk
+            }
+            Ok(_) => {
+                if crate::indexer::status::is_limit_text(trimmed) {
+                    return DecodeOutcome::RateLimited;
+                }
+                if allow_xml_retry {
+                    return DecodeOutcome::RetryXml;
+                }
+                tracing::warn!("[{}] Newznab response has no channel", indexer_name);
+                DecodeOutcome::Error
+            }
+            Err(e) => {
+                tracing::warn!("[{}] Newznab JSON parse failed: {}", indexer_name, e);
+                DecodeOutcome::Error
+            }
+        }
+    }
+}
+
 pub(super) async fn fetch_remote(
     http: &reqwest::Client,
     indexer: &Indexer,
     base_params: &[(String, String)],
     now: DateTime<Utc>,
 ) -> Vec<SearchResult> {
-    let mut params = base_params.to_vec();
-    params.push(("apikey".into(), indexer.api_key.clone()));
     let url = format!("{}/api", indexer.url.trim_end_matches('/'));
     let limit_key = format!("newznab:{}:{}", indexer.id, url);
     if crate::indexer::status::blocked(&limit_key) {
@@ -73,7 +179,16 @@ pub(super) async fn fetch_remote(
         crate::indexer::status::mark_failed();
         return Vec::new();
     }
-    let fail = || {
+    let fail = |record_streak: bool| {
+        if record_streak {
+            if let Some(secs) = crate::indexer::status::record_error(&limit_key) {
+                tracing::warn!(
+                    "[{}] Indexer failed repeatedly; backing off for {} seconds",
+                    indexer.name,
+                    secs
+                );
+            }
+        }
         crate::indexer::status::mark_failed();
         crate::http::trace::indexer_error();
         Vec::new()
@@ -87,120 +202,101 @@ pub(super) async fn fetch_remote(
             secs
         );
     };
-    let resp = match http
-        .get(&url)
-        .header("Accept", "application/json")
-        .query(&params)
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!(
-                "[{}] Newznab request failed: {}",
-                indexer.name,
-                e.without_url()
-            );
-            return fail();
-        }
-    };
-    let status = resp.status();
-    crate::http::trace::indexer_http(status.as_u16());
-    let mut headers = reqwest::header::HeaderMap::new();
-    for v in resp.headers().get_all(reqwest::header::RETRY_AFTER) {
-        headers.append(reqwest::header::RETRY_AFTER, v.clone());
-    }
-    if status.as_u16() == 429 {
-        rate_limit(&headers);
-        return fail();
-    }
-    let body = match resp.bytes().await {
-        Ok(b) => b,
-        Err(e) => {
-            tracing::warn!(
-                "[{}] Newznab body read failed: {}",
-                indexer.name,
-                e.without_url()
-            );
-            return fail();
-        }
-    };
-    let text = String::from_utf8_lossy(&body);
-    let trimmed = text
-        .trim_start()
-        .trim_start_matches('\u{feff}')
-        .trim_start();
 
-    let data: Value = if trimmed.starts_with('<') {
-        if let Some((code, desc)) = xml_error(trimmed) {
-            if code == "429" || crate::indexer::status::is_limit_text(&desc) {
-                rate_limit(&headers);
-            }
-            tracing::warn!(
-                "[{}] Newznab error {}: {}",
-                indexer.name,
-                safe_code(&code),
-                safe_error(&desc)
-            );
-            return fail();
+    let has_json_param = base_params.iter().any(|(k, v)| k == "o" && v == "json");
+    let mut attempt_xml_fallback = false;
+
+    let data: Value = loop {
+        let mut params: Vec<(String, String)> = if attempt_xml_fallback {
+            base_params
+                .iter()
+                .filter(|(k, _)| k != "o")
+                .cloned()
+                .collect()
+        } else {
+            base_params.to_vec()
+        };
+        params.push(("apikey".into(), indexer.api_key.clone()));
+
+        let mut req = http
+            .get(&url)
+            .query(&params)
+            .timeout(Duration::from_secs(15));
+        if !attempt_xml_fallback {
+            req = req.header("Accept", "application/json");
+        } else {
+            req = req.header("Accept", "application/rss+xml, application/xml, text/xml");
         }
-        if !status.is_success() {
-            if crate::indexer::status::is_limit_text(trimmed) {
-                rate_limit(&headers);
-            }
-            tracing::warn!("[{}] Newznab HTTP {}", indexer.name, status.as_u16());
-            return fail();
-        }
-        match parse_newznab_xml(trimmed) {
-            Some(v) => v,
-            None => {
-                let lower = trimmed.to_ascii_lowercase();
-                if (lower.contains("<rss") || lower.contains("<channel"))
-                    && lower.contains("</channel>")
-                {
-                    crate::indexer::status::clear(&limit_key);
-                    return Vec::new();
-                }
-                tracing::warn!("[{}] Newznab XML response is invalid", indexer.name);
-                return fail();
-            }
-        }
-    } else {
-        let parsed = serde_json::from_str::<Value>(trimmed);
-        if let Ok(v) = &parsed {
-            if let Some(err) = v.get("error") {
-                let desc = err.to_string();
-                if crate::indexer::status::is_limit_text(&desc) {
-                    rate_limit(&headers);
-                }
-                tracing::warn!("[{}] Newznab returned an API error", indexer.name);
-                return fail();
-            }
-        }
-        if !status.is_success() {
-            if crate::indexer::status::is_limit_text(trimmed) {
-                rate_limit(&headers);
-            }
-            tracing::warn!("[{}] Newznab HTTP {}", indexer.name, status.as_u16());
-            return fail();
-        }
-        match parsed {
-            Ok(v) if v.get("channel").is_some_and(|c| c.is_object()) => v,
-            Ok(_) => {
-                if crate::indexer::status::is_limit_text(trimmed) {
-                    rate_limit(&headers);
-                }
-                tracing::warn!("[{}] Newznab response has no channel", indexer.name);
-                return fail();
-            }
+        let resp = match req.send().await {
+            Ok(r) => r,
             Err(e) => {
-                tracing::warn!("[{}] Newznab JSON parse failed: {}", indexer.name, e);
-                return fail();
+                tracing::warn!(
+                    "[{}] Newznab request failed: {}",
+                    indexer.name,
+                    e.without_url()
+                );
+                return fail(true);
+            }
+        };
+        let status = resp.status();
+        crate::http::trace::indexer_http(status.as_u16());
+        let mut headers = reqwest::header::HeaderMap::new();
+        for v in resp.headers().get_all(reqwest::header::RETRY_AFTER) {
+            headers.append(reqwest::header::RETRY_AFTER, v.clone());
+        }
+        if status.as_u16() == 429 {
+            rate_limit(&headers);
+            return fail(false);
+        }
+        let body = match resp.bytes().await {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!(
+                    "[{}] Newznab body read failed: {}",
+                    indexer.name,
+                    e.without_url()
+                );
+                return fail(true);
+            }
+        };
+        let text = String::from_utf8_lossy(&body);
+        let trimmed = text
+            .trim_start()
+            .trim_start_matches('\u{feff}')
+            .trim_start();
+
+        match decode_response(
+            &indexer.name,
+            status,
+            trimmed,
+            has_json_param && !attempt_xml_fallback,
+        ) {
+            DecodeOutcome::Data(v) => break v,
+            DecodeOutcome::EmptyOk => {
+                crate::indexer::status::clear(&limit_key);
+                crate::indexer::status::mark_succeeded();
+                return Vec::new();
+            }
+            DecodeOutcome::RetryXml => {
+                tracing::info!(
+                    "[{}] Newznab JSON response lacked channel; retrying with XML",
+                    indexer.name
+                );
+                attempt_xml_fallback = true;
+                continue;
+            }
+            DecodeOutcome::RateLimited => {
+                rate_limit(&headers);
+                return fail(false);
+            }
+            DecodeOutcome::Error => {
+                return fail(true);
             }
         }
     };
+
     crate::indexer::status::clear(&limit_key);
+    crate::indexer::status::mark_succeeded();
     let Some(items_val) = data.pointer("/channel/item") else {
         return Vec::new();
     };
@@ -208,7 +304,7 @@ pub(super) async fn fetch_remote(
         Value::Array(arr) => arr.iter().collect(),
         obj @ Value::Object(_) => vec![obj],
         Value::Null => Vec::new(),
-        _ => return fail(),
+        _ => return fail(true),
     };
 
     raw_items

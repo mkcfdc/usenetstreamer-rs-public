@@ -1,5 +1,6 @@
 //! usenetstreamer-rs: Rust port of UsenetStreamer for Stremio.
 
+pub mod availability;
 pub mod cache;
 pub mod cli;
 pub mod config;

@@ -252,7 +252,8 @@ async fn private_streams_play_with_redirect_proxy_and_range() {
     let r = client.get(&play).send().await.unwrap();
     assert_eq!(r.status(), StatusCode::FOUND);
     assert_eq!(mock.lock().unwrap().creates, 3);
-    assert_eq!(mock.lock().unwrap().downloads, 3);
+    // NZB body caching avoids re-downloading the same NZB on every session recreation.
+    assert!(mock.lock().unwrap().downloads <= 2);
 
     assert_eq!(
         client

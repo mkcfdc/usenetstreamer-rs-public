@@ -84,8 +84,8 @@ pub async fn search_direct(
     let budget = trace::remaining(6500).min(Duration::from_secs(6));
     let hard = started + budget;
     let soft = started + budget.min(Duration::from_millis(4000));
-    let mut slots: Vec<Option<(String, Vec<SearchResult>, bool)>> =
-        (0..indexers.len()).map(|_| None).collect();
+    type IndexerSlot = (String, Vec<SearchResult>, bool, bool);
+    let mut slots: Vec<Option<IndexerSlot>> = (0..indexers.len()).map(|_| None).collect();
 
     let keys: Vec<String> = indexers
         .iter()
@@ -117,10 +117,11 @@ pub async fn search_direct(
                 let result = trace::scope_indexer(log.clone(), async {
                     if let Some(cached) = crate::indexer::status::partial_get(key) {
                         trace::indexer_status("cached");
-                        (cached, true)
+                        (cached, true, false)
                     } else if crate::indexer::status::blocked(&limit_key) {
                         trace::indexer_status("backoff");
-                        (Vec::new(), false)
+                        let long = crate::indexer::status::in_long_backoff(&limit_key);
+                        (Vec::new(), false, long)
                     } else {
                         let result = crate::indexer::status::track(fetch_remote(
                             http,
@@ -132,7 +133,7 @@ pub async fn search_direct(
                         if result.1 {
                             trace::indexer_status("ok");
                         }
-                        result
+                        (result.0, result.1, false)
                     }
                 })
                 .await;
@@ -142,7 +143,7 @@ pub async fn search_direct(
                     l.results = result.0.len();
                     trace::record(l.clone());
                 }
-                (n, key.to_string(), result.0, result.1)
+                (n, key.to_string(), result.0, result.1, result.2)
             });
         }
 
@@ -154,15 +155,15 @@ pub async fn search_direct(
             let useful = slots
                 .iter()
                 .flatten()
-                .any(|(_, items, _)| crate::indexer::has_matching_result(items, opts));
+                .any(|(_, items, _, _)| crate::indexer::has_matching_result(items, opts));
             if now_t >= soft && useful {
                 break;
             }
             let wake = if now_t < soft { soft } else { hard };
             tokio::select! {
                 item = pending.next() => {
-                    if let Some((n, key, items, ok)) = item {
-                        slots[n] = Some((key, items, ok));
+                    if let Some((n, key, items, ok, long_backoff)) = item {
+                        slots[n] = Some((key, items, ok, long_backoff));
                     }
                 }
                 _ = tokio::time::sleep_until(wake) => {}
@@ -180,24 +181,33 @@ pub async fn search_direct(
                 l.status = "deadline".into();
                 l.duration_ms = elapsed;
                 trace::record(l.clone());
-                (keys[n].clone(), Vec::new(), false)
+                (keys[n].clone(), Vec::new(), false, false)
             })
         })
         .collect();
-    let complete = grouped.iter().all(|(_, _, ok)| *ok);
+    let complete = grouped.iter().all(|(_, _, ok, _)| *ok);
+    let any_ok = grouped.iter().any(|(_, _, ok, _)| *ok);
+    let only_long_backoff_failed =
+        any_ok && grouped.iter().all(|(_, _, ok, long_bo)| *ok || *long_bo);
+    if any_ok {
+        crate::indexer::status::mark_succeeded();
+    }
+    if only_long_backoff_failed {
+        crate::indexer::status::mark_cacheable_partial();
+    }
     if complete {
-        for (key, _, _) in &grouped {
+        for (key, _, _, _) in &grouped {
             crate::indexer::status::partial_remove(key);
         }
     } else {
         crate::indexer::status::mark_failed();
-        for (key, items, ok) in &grouped {
+        for (key, items, ok, _) in &grouped {
             if *ok {
                 crate::indexer::status::partial_put(key, items);
             }
         }
     }
-    let grouped: Vec<_> = grouped.into_iter().map(|(_, items, _)| items).collect();
+    let grouped: Vec<_> = grouped.into_iter().map(|(_, items, _, _)| items).collect();
     let flat: Vec<SearchResult> = grouped.into_iter().flatten().collect();
     filter_and_dedupe(flat, opts, false, false)
 }

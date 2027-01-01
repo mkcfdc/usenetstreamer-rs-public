@@ -155,25 +155,67 @@ pub async fn stream_handler(
         groups.push(group);
     }
 
-    let failure_keys: Vec<String> = groups
-        .iter()
-        .flatten()
-        .map(|cand| crate::http::play::failed_release_key(&cand.result.download_url))
-        .collect();
-    let mut failures = state
-        .cache
-        .get_strings(&redis_url, &failure_keys)
-        .await
-        .into_iter();
+    let total_cands: usize = groups.iter().map(Vec::len).sum();
+    let mut status_keys: Vec<String> = Vec::with_capacity(total_cands * 2);
+    for cand in groups.iter().flatten() {
+        status_keys.push(crate::http::play::failed_release_key(
+            &cand.result.download_url,
+        ));
+    }
+    for cand in groups.iter().flatten() {
+        let h = md5_hex(&cand.result.download_url);
+        status_keys.push(keys::availability(&h));
+    }
+    let mut status_vals = state.cache.get_strings(&redis_url, &status_keys).await;
+    let avail_vals = status_vals.split_off(total_cands);
+    let mut failures = status_vals.into_iter();
+    let mut avails = avail_vals.into_iter();
 
-    let mut selected: Vec<(bool, RankedCandidate)> = Vec::with_capacity(groups.len() * 5);
+    let max_per_res = crate::availability::max_checks_per_resolution();
+    let mut bg_targets: Vec<crate::availability::CheckTarget> = Vec::new();
+    let mut selected: Vec<(Option<&'static str>, RankedCandidate)> =
+        Vec::with_capacity(groups.len() * 5);
     for group in groups {
         let mut checked: Vec<_> = group
             .into_iter()
-            .map(|cand| (failures.next().flatten().is_some(), cand))
+            .map(|cand| {
+                let failed = failures.next().flatten().is_some();
+                let avail = avails.next().flatten();
+                let bad_label = if failed {
+                    Some("Previously failed to play\n")
+                } else if avail.as_deref() == Some(crate::availability::AVAIL_MISSING) {
+                    Some("Unavailable on Usenet (missing articles)\n")
+                } else {
+                    None
+                };
+                (bad_label, avail, cand)
+            })
             .collect();
-        checked.sort_by_key(|(bad, _)| *bad);
-        selected.extend(checked.into_iter().take(5));
+        checked.sort_by_key(|(bad, _, _)| bad.is_some());
+        let mut scheduled_in_group = 0usize;
+        for (bad_label, avail, cand) in checked.into_iter().take(5) {
+            if bad_label.is_none()
+                && avail.is_none()
+                && !official_compat
+                && scheduled_in_group < max_per_res
+                && bg_targets.len() < 6
+            {
+                bg_targets.push(crate::availability::CheckTarget {
+                    hash: md5_hex(&cand.result.download_url),
+                    download_url: cand.result.download_url.clone(),
+                    indexer: cand.result.indexer.clone(),
+                });
+                scheduled_in_group += 1;
+            }
+            selected.push((bad_label, cand));
+        }
+    }
+    if !bg_targets.is_empty() {
+        crate::availability::schedule_background_checks(
+            state.clone(),
+            redis_url.clone(),
+            bg_targets,
+        );
     }
 
     let hashes: Vec<String> = selected
@@ -211,7 +253,7 @@ pub async fn stream_handler(
     let mut streams = Vec::with_capacity(selected.len());
     let mut bad_streams: Vec<bool> = Vec::with_capacity(selected.len());
     let mut writes = Vec::with_capacity(selected.len());
-    for ((bad, mut cand), hash) in selected.into_iter().zip(hashes) {
+    for ((bad_label, mut cand), hash) in selected.into_iter().zip(hashes) {
         let parsed = parse_release(&cand.result.title, is_series);
         let size_gb = format!("{:.2}", (cand.result.size as f64) / GIGABYTE)
             .trim_end_matches('0')
@@ -315,10 +357,10 @@ pub async fn stream_handler(
                 .video_codec
                 .as_deref()
                 .is_some_and(|c| c.contains("264") || c.to_ascii_lowercase().contains("avc"));
-        bad_streams.push(bad);
-        let card = if bad {
-            let mut marked = String::with_capacity(card.len() + 27);
-            marked.push_str("Previously failed to play\n");
+        bad_streams.push(bad_label.is_some());
+        let card = if let Some(prefix) = bad_label {
+            let mut marked = String::with_capacity(card.len() + prefix.len());
+            marked.push_str(prefix);
             marked.push_str(&card);
             marked
         } else {

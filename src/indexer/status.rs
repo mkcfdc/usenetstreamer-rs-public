@@ -5,18 +5,55 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+#[derive(Default)]
+struct TrackState {
+    any_failed: AtomicBool,
+    any_succeeded: AtomicBool,
+    cacheable_partial: AtomicBool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchOutcome {
+    pub all_succeeded: bool,
+    pub any_succeeded: bool,
+    pub cacheable_partial: bool,
+}
+
 tokio::task_local! {
-    static TRACKER: Arc<AtomicBool>;
+    static TRACKER: Arc<TrackState>;
 }
 
 pub(crate) fn mark_failed() {
-    let _ = TRACKER.try_with(|t| t.store(true, Ordering::SeqCst));
+    let _ = TRACKER.try_with(|t| t.any_failed.store(true, Ordering::SeqCst));
+}
+
+pub(crate) fn mark_succeeded() {
+    let _ = TRACKER.try_with(|t| t.any_succeeded.store(true, Ordering::SeqCst));
+}
+
+pub(crate) fn mark_cacheable_partial() {
+    let _ = TRACKER.try_with(|t| t.cacheable_partial.store(true, Ordering::SeqCst));
 }
 
 pub(crate) async fn track<F: std::future::Future>(f: F) -> (F::Output, bool) {
-    let tracker = Arc::new(AtomicBool::new(false));
+    let (out, outcome) = track_outcome(f).await;
+    (out, outcome.all_succeeded)
+}
+
+pub(crate) async fn track_outcome<F: std::future::Future>(f: F) -> (F::Output, SearchOutcome) {
+    let tracker = Arc::new(TrackState::default());
     let out = TRACKER.scope(tracker.clone(), f).await;
-    (out, !tracker.load(Ordering::SeqCst))
+    let failed = tracker.any_failed.load(Ordering::SeqCst);
+    let succeeded = tracker.any_succeeded.load(Ordering::SeqCst);
+    let cacheable_partial = tracker.cacheable_partial.load(Ordering::SeqCst);
+    (
+        out,
+        SearchOutcome {
+            all_succeeded: !failed,
+            any_succeeded: succeeded || !failed,
+            cacheable_partial,
+        },
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -29,6 +66,13 @@ fn backoffs() -> &'static Mutex<HashMap<String, Backoff>> {
     static MAP: OnceLock<Mutex<HashMap<String, Backoff>>> = OnceLock::new();
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
 }
+
+fn error_streaks() -> &'static Mutex<HashMap<String, u32>> {
+    static MAP: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+const PERSISTENT_ERROR_THRESHOLD: u32 = 3;
 
 static PERSIST_PATH: OnceLock<std::path::PathBuf> = OnceLock::new();
 
@@ -107,6 +151,15 @@ fn persist(map: &HashMap<String, Backoff>) {
     }
 }
 
+/// True when the indexer is backed off for at least 60 seconds (e.g. a long 429 or
+/// persistent-error backoff), so healthy indexers' results are safe to cache.
+pub(crate) fn in_long_backoff(key: &str) -> bool {
+    let map = backoffs().lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    map.get(key)
+        .is_some_and(|b| b.until > now && b.until.duration_since(now) >= Duration::from_secs(60))
+}
+
 pub(crate) fn blocked(key: &str) -> bool {
     let mut map = backoffs().lock().unwrap_or_else(|e| e.into_inner());
     match map.get(key).copied() {
@@ -120,11 +173,46 @@ pub(crate) fn blocked(key: &str) -> bool {
 }
 
 pub(crate) fn clear(key: &str) {
+    error_streaks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(key);
     let mut map = backoffs().lock().unwrap_or_else(|e| e.into_inner());
     // A concurrent successful request must not cancel a newer rate limit.
     if map.get(key).is_some_and(|b| b.until <= Instant::now()) {
         map.remove(key);
     }
+}
+
+/// Record a non-rate-limit failure. After `PERSISTENT_ERROR_THRESHOLD` consecutive
+/// failures, places the indexer into exponential backoff (15 min .. 2 hours).
+/// Returns `Some(secs)` if backoff was triggered.
+pub(crate) fn record_error(key: &str) -> Option<u64> {
+    let count = {
+        let mut streaks = error_streaks().lock().unwrap_or_else(|e| e.into_inner());
+        let entry = streaks.entry(key.to_string()).or_insert(0);
+        *entry = entry.saturating_add(1);
+        *entry
+    };
+    if count < PERSISTENT_ERROR_THRESHOLD {
+        return None;
+    }
+    let now = Instant::now();
+    let mut map = backoffs().lock().unwrap_or_else(|e| e.into_inner());
+    let strikes = map
+        .get(key)
+        .map(|b| b.strikes.saturating_add(1))
+        .unwrap_or(0);
+    let secs = (15 * 60u64)
+        .saturating_mul(1u64 << strikes.min(3))
+        .min(2 * 3600);
+    let mut until = now + Duration::from_secs(secs);
+    if let Some(old) = map.get(key) {
+        until = until.max(old.until);
+    }
+    map.insert(key.to_string(), Backoff { until, strikes });
+    persist(&map);
+    Some(until.duration_since(now).as_secs())
 }
 
 pub(crate) fn rate_limited(headers: Option<&reqwest::header::HeaderMap>, key: &str) -> u64 {

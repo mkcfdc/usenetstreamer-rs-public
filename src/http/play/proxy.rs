@@ -188,10 +188,63 @@ pub(super) async fn play_handler_inner(
         header::ACCESS_CONTROL_EXPOSE_HEADERS,
         HeaderValue::from_static("Content-Length, Content-Range, Accept-Ranges"),
     );
+    let expected_len = upstream.content_length();
     let body = if method == Method::HEAD {
         Body::empty()
     } else {
-        Body::from_stream(upstream.bytes_stream())
+        let release_for_stream = RELEASE.with(|r| r.clone());
+        let state_for_stream = state.clone();
+        let server_for_stream = server.clone();
+        let token_for_stream = token.clone();
+        let raw_stream = upstream.bytes_stream();
+        let monitored = futures_util::stream::unfold(
+            (raw_stream, 0u64, false),
+            move |(mut stream, mut sent, done)| {
+                let state = state_for_stream.clone();
+                let release = release_for_stream.clone();
+                let server = server_for_stream.clone();
+                let token = token_for_stream.clone();
+                async move {
+                    if done {
+                        return None;
+                    }
+                    use futures_util::StreamExt;
+                    match stream.next().await {
+                        Some(Ok(chunk)) => {
+                            sent = sent.saturating_add(chunk.len() as u64);
+                            Some((
+                                Ok::<bytes::Bytes, std::io::Error>(chunk),
+                                (stream, sent, false),
+                            ))
+                        }
+                        Some(Err(e)) => {
+                            let detail = e.to_string();
+                            record_midstream_failure(&state, &release, &detail).await;
+                            sessions()
+                                .lock()
+                                .await
+                                .remove(&format!("{}|{}", server, token));
+                            Some((Err(std::io::Error::other(detail)), (stream, sent, true)))
+                        }
+                        None => {
+                            if let Some(exp) = expected_len {
+                                if sent < exp {
+                                    let detail =
+                                        format!("upstream ended early ({} of {} bytes)", sent, exp);
+                                    record_midstream_failure(&state, &release, &detail).await;
+                                    sessions()
+                                        .lock()
+                                        .await
+                                        .remove(&format!("{}|{}", server, token));
+                                }
+                            }
+                            None
+                        }
+                    }
+                }
+            },
+        );
+        Body::from_stream(monitored)
     };
     let mut resp = Response::new(body);
     *resp.status_mut() = status;

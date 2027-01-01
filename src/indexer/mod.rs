@@ -44,13 +44,37 @@ pub async fn search_indexers(
     db: &Db,
     opts: &SearchOptions,
 ) -> (Vec<SearchResult>, bool) {
+    let (res, outcome) = search_indexers_with_outcome(http, cfg, db, opts).await;
+    (res, outcome.all_succeeded)
+}
+
+/// Returns the results together with detailed completion status so callers can
+/// cache partial results when healthy indexers answered while one indexer failed.
+pub async fn search_indexers_with_outcome(
+    http: &reqwest::Client,
+    cfg: &Config,
+    db: &Db,
+    opts: &SearchOptions,
+) -> (Vec<SearchResult>, status::SearchOutcome) {
     if matches!(cfg.search_provider(), SearchProvider::Direct) {
-        return status::track(search_provider(http, cfg, db, opts)).await;
+        return status::track_outcome(search_provider(http, cfg, db, opts)).await;
     }
     let budget = crate::http::trace::remaining(6500).min(std::time::Duration::from_secs(6));
-    tokio::time::timeout(budget, status::track(search_provider(http, cfg, db, opts)))
-        .await
-        .unwrap_or_else(|_| (Vec::new(), false))
+    tokio::time::timeout(
+        budget,
+        status::track_outcome(search_provider(http, cfg, db, opts)),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        (
+            Vec::new(),
+            status::SearchOutcome {
+                all_succeeded: false,
+                any_succeeded: false,
+                cacheable_partial: false,
+            },
+        )
+    })
 }
 
 async fn search_provider(

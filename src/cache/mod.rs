@@ -145,6 +145,7 @@ mod strings;
 use json::unwrap_redis_json_array;
 use json::write_json;
 pub use keyspace::{
-    generate_opaque_token, keys, md5_hex, CINEMETA_TTL_SEC, NZBCHECK_TTL_SEC, NZB_TOKEN_TTL_SEC,
-    RESOLVED_NZB_TTL_SEC, SEARCH_TTL_SEC, STREAM_TTL_SEC,
+    generate_opaque_token, keys, md5_hex, AVAIL_MISSING_TTL_SEC, AVAIL_OK_TTL_SEC,
+    CINEMETA_TTL_SEC, NZBCHECK_TTL_SEC, NZB_BODY_TTL_SEC, NZB_TOKEN_TTL_SEC,
+    PARTIAL_SEARCH_TTL_SEC, RESOLVED_NZB_TTL_SEC, SEARCH_TTL_SEC, STREAM_TTL_SEC,
 };

@@ -1,7 +1,8 @@
 //! Server-side NZB fetch proxy (/nzb/<opaque-token>.nzb and /nzb/proxy/<hash>.nzb).
 //! Fetches NZBs from indexers server-side so indexer API keys never leave the add-on.
+//! Caches downloaded NZB bodies and backs off indexers on HTTP 429.
 
-use crate::cache::{keys, md5_hex, RESOLVED_NZB_TTL_SEC};
+use crate::cache::{keys, md5_hex, NZB_BODY_TTL_SEC, RESOLVED_NZB_TTL_SEC};
 use crate::http::stream::StoredStreamMeta;
 use crate::nzbcheck::report_nzb_failure;
 use crate::AppState;
@@ -10,10 +11,51 @@ use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
+use base64::Engine as _;
 use std::sync::Arc;
 use std::time::Duration;
 
 const MAX_NZB_BYTES: usize = 32 * 1024 * 1024; // 32 MiB cap
+const DEFAULT_MAX_CACHED_NZB_BYTES: usize = 4 * 1024 * 1024; // 4 MiB cache cap per NZB
+
+fn max_cached_nzb_bytes() -> usize {
+    std::env::var("NZB_CACHE_MAX_BYTES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .map(|n| n.min(MAX_NZB_BYTES))
+        .unwrap_or(DEFAULT_MAX_CACHED_NZB_BYTES)
+}
+
+/// Resolve the shared indexer rate-limit key matching `newznab/client.rs`.
+pub(crate) fn indexer_limit_key(
+    state: &AppState,
+    indexer_name: Option<&str>,
+    download_url: &str,
+) -> Option<(String, String)> {
+    let indexers = state.db.get_enabled_indexers();
+    if let Some(name) = indexer_name {
+        if let Some(idx) = indexers.iter().find(|i| i.name.eq_ignore_ascii_case(name)) {
+            let key = format!("newznab:{}:{}/api", idx.id, idx.url.trim_end_matches('/'));
+            return Some((idx.name.clone(), key));
+        }
+    }
+    let dl_host = url::Url::parse(download_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()));
+    if let Some(host) = dl_host {
+        if let Some(idx) = indexers.iter().find(|i| {
+            url::Url::parse(&i.url)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                .as_deref()
+                == Some(host.as_str())
+        }) {
+            let key = format!("newznab:{}:{}/api", idx.id, idx.url.trim_end_matches('/'));
+            return Some((idx.name.clone(), key));
+        }
+    }
+    None
+}
 
 pub async fn nzb_token_proxy_handler(
     State(state): State<Arc<AppState>>,
@@ -32,7 +74,18 @@ pub async fn nzb_token_proxy_handler(
         return (StatusCode::NOT_FOUND, "Unknown or expired NZB token").into_response();
     };
     let hash = md5_hex(&download_url);
-    fetch_and_proxy_nzb(&state, &redis_url, &hash, &download_url).await
+    let meta = state
+        .cache
+        .get_json::<StoredStreamMeta>(&redis_url, &keys::stream(&hash))
+        .await;
+    fetch_and_proxy_nzb(
+        &state,
+        &redis_url,
+        &hash,
+        &download_url,
+        meta.as_ref().map(|m| m.indexer.as_str()),
+    )
+    .await
 }
 
 pub async fn nzb_hash_proxy_handler(
@@ -54,15 +107,46 @@ pub async fn nzb_hash_proxy_handler(
     if meta.download_url.is_empty() {
         return (StatusCode::NOT_FOUND, "Unknown NZB hash or invalid record").into_response();
     }
-    fetch_and_proxy_nzb(&state, &redis_url, hash, &meta.download_url).await
+    fetch_and_proxy_nzb(
+        &state,
+        &redis_url,
+        hash,
+        &meta.download_url,
+        Some(meta.indexer.as_str()),
+    )
+    .await
 }
 
-async fn fetch_and_proxy_nzb(
+/// Fetch NZB bytes from cache or upstream indexer, enforcing indexer 429 backoff
+/// and caching bodies up to `NZB_CACHE_MAX_BYTES`.
+pub(crate) async fn fetch_nzb_bytes(
     state: &AppState,
     redis_url: &str,
     id: &str,
     download_url: &str,
-) -> Response {
+    indexer_name: Option<&str>,
+) -> Result<(bytes::Bytes, String), (StatusCode, String)> {
+    let body_key = keys::nzb_body(id);
+    if let Some(cached_b64) = state.cache.get_string(redis_url, &body_key).await {
+        if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(cached_b64) {
+            return Ok((bytes::Bytes::from(decoded), "application/x-nzb".to_string()));
+        }
+    }
+
+    let limit_info = indexer_limit_key(state, indexer_name, download_url);
+    if let Some((ref name, ref limit_key)) = limit_info {
+        if crate::indexer::status::blocked(limit_key) {
+            tracing::warn!(
+                indexer = %name,
+                "[NZB Proxy] skipping NZB download; indexer is in rate-limit backoff"
+            );
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                "Indexer is currently rate limited".to_string(),
+            ));
+        }
+    }
+
     let resolved_key = keys::stream_resolved(id);
     let target = state
         .cache
@@ -81,7 +165,10 @@ async fn fetch_and_proxy_nzb(
         Err(e) => {
             tracing::warn!("[NZB Proxy] upstream fetch error: {}", e.without_url());
             report_proxy_failure(state, redis_url, id, "upstream fetch error").await;
-            return (StatusCode::BAD_GATEWAY, "Upstream NZB fetch failed").into_response();
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                "Upstream NZB fetch failed".to_string(),
+            ));
         }
     };
 
@@ -91,11 +178,16 @@ async fn fetch_and_proxy_nzb(
             .get(header::LOCATION)
             .and_then(|v| v.to_str().ok())
         else {
-            return (StatusCode::BAD_GATEWAY, "Redirect missing Location header").into_response();
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                "Redirect missing Location header".to_string(),
+            ));
         };
         let abs = match url::Url::parse(&target).and_then(|base| base.join(loc)) {
             Ok(u) => u.to_string(),
-            Err(_) => return (StatusCode::BAD_GATEWAY, "Invalid redirect URL").into_response(),
+            Err(_) => {
+                return Err((StatusCode::BAD_GATEWAY, "Invalid redirect URL".to_string()));
+            }
         };
         state
             .cache
@@ -112,7 +204,10 @@ async fn fetch_and_proxy_nzb(
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!("[NZB Proxy] redirect fetch error: {}", e.without_url());
-                return (StatusCode::BAD_GATEWAY, "Upstream NZB fetch failed").into_response();
+                return Err((
+                    StatusCode::BAD_GATEWAY,
+                    "Upstream NZB fetch failed".to_string(),
+                ));
             }
         }
     } else {
@@ -127,21 +222,33 @@ async fn fetch_and_proxy_nzb(
 
     if !final_resp.status().is_success() {
         let code = final_resp.status();
+        if code == StatusCode::TOO_MANY_REQUESTS {
+            if let Some((ref name, ref limit_key)) = limit_info {
+                let secs =
+                    crate::indexer::status::rate_limited(Some(final_resp.headers()), limit_key);
+                tracing::warn!(
+                    indexer = %name,
+                    backoff_sec = secs,
+                    "[NZB Proxy] indexer returned HTTP 429 on NZB download; backing off"
+                );
+            }
+        }
         if matches!(code.as_u16(), 401 | 403 | 404 | 410) {
             state.cache.del(redis_url, &resolved_key).await;
         }
-        report_proxy_failure(
-            state,
-            redis_url,
-            id,
-            &format!("indexer HTTP {}", code.as_u16()),
-        )
-        .await;
-        return (
+        if code != StatusCode::TOO_MANY_REQUESTS {
+            report_proxy_failure(
+                state,
+                redis_url,
+                id,
+                &format!("indexer HTTP {}", code.as_u16()),
+            )
+            .await;
+        }
+        return Err((
             code,
             format!("Upstream indexer returned HTTP {}", code.as_u16()),
-        )
-            .into_response();
+        ));
     }
 
     let ctype = final_resp
@@ -155,13 +262,48 @@ async fn fetch_and_proxy_nzb(
     let body = match read_nzb_body(final_resp).await {
         Ok(b) => b,
         Err(NzbReadError::TooLarge) => {
-            return (StatusCode::BAD_GATEWAY, "NZB exceeds size limit").into_response()
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                "NZB exceeds size limit".to_string(),
+            ));
         }
         Err(NzbReadError::Read(e)) => {
             tracing::warn!("[NZB Proxy] read body error: {}", e.without_url());
-            return (StatusCode::BAD_GATEWAY, "Failed to read NZB body").into_response();
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                "Failed to read NZB body".to_string(),
+            ));
         }
     };
+
+    if !body.is_empty() && body.len() <= max_cached_nzb_bytes() {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&body);
+        state
+            .cache
+            .set_string(redis_url, &body_key, &encoded, NZB_BODY_TTL_SEC)
+            .await;
+    }
+
+    state
+        .cache
+        .set_string(redis_url, &keys::ready(id), "1", RESOLVED_NZB_TTL_SEC)
+        .await;
+
+    Ok((body, ctype))
+}
+
+async fn fetch_and_proxy_nzb(
+    state: &AppState,
+    redis_url: &str,
+    id: &str,
+    download_url: &str,
+    indexer_name: Option<&str>,
+) -> Response {
+    let (body, ctype) =
+        match fetch_nzb_bytes(state, redis_url, id, download_url, indexer_name).await {
+            Ok(v) => v,
+            Err((code, msg)) => return (code, msg).into_response(),
+        };
 
     let mut headers = HeaderMap::new();
     if let Ok(v) = HeaderValue::from_str(&ctype) {
@@ -174,11 +316,6 @@ async fn fetch_and_proxy_nzb(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
     );
-
-    state
-        .cache
-        .set_string(redis_url, &keys::ready(id), "1", RESOLVED_NZB_TTL_SEC)
-        .await;
 
     (StatusCode::OK, headers, body).into_response()
 }

@@ -111,7 +111,10 @@ pub(super) async fn upstream_failure(state: &AppState, upstream: reqwest::Respon
     let (method, headers) = CLIENT.with(|c| c.clone());
     let redis_url = state.cfg.redis_url();
     let release = RELEASE.with(|r| r.clone());
-    let permanent = matches!(code, "missing-article" | "unsupported-release");
+    let permanent = matches!(
+        code,
+        "missing-article" | "unsupported-release" | "yenc-error" | "rar-error"
+    );
     if permanent {
         state
             .cache
@@ -144,4 +147,18 @@ pub(super) fn client_failure(message: &str) -> Response {
 
 pub(in crate::http) fn failed_release_key(download_url: &str) -> String {
     failed_key(download_url)
+}
+
+pub(super) async fn record_midstream_failure(state: &AppState, release: &str, detail: &str) {
+    let redis_url = state.cfg.redis_url();
+    let msg = "This release failed mid-stream (missing Usenet articles). Choose another release.";
+    state
+        .cache
+        .set_string(&redis_url, &failed_key(release), msg, FAILED_RELEASE_TTL)
+        .await;
+    tracing::warn!(
+        release = %crate::cache::md5_hex(release),
+        detail = %safe_error(detail),
+        "Playback: mid-stream upstream error; marked release failed"
+    );
 }

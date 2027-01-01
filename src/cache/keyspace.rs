@@ -8,6 +8,10 @@ pub const NZB_TOKEN_TTL_SEC: u64 = 21_600; // 6 hours (short-lived opaque token)
 pub const CINEMETA_TTL_SEC: u64 = 604_800; // 7 days
 pub const SEARCH_TTL_SEC: u64 = 86_400; // 1 day
 pub const NZBCHECK_TTL_SEC: u64 = 1_800; // 30 minutes
+pub const PARTIAL_SEARCH_TTL_SEC: u64 = 1_800; // 30 minutes when a subset of indexers answered
+pub const NZB_BODY_TTL_SEC: u64 = 21_600; // 6 hours
+pub const AVAIL_OK_TTL_SEC: u64 = 21_600; // 6 hours
+pub const AVAIL_MISSING_TTL_SEC: u64 = 86_400; // 24 hours
 
 pub mod keys {
     pub fn stream(hash: &str) -> String {
@@ -37,6 +41,12 @@ pub mod keys {
     }
     pub fn token_hash(token: &str) -> String {
         format!("nzb_token_hash:{}", token)
+    }
+    pub fn nzb_body(hash: &str) -> String {
+        format!("usenet-rs:nzb_body:{}", hash)
+    }
+    pub fn availability(hash: &str) -> String {
+        format!("usenet-rs:avail:{}", hash)
     }
 }
 
