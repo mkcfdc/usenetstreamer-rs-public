@@ -77,6 +77,8 @@ impl Db {
     }
 }
 
+mod budget;
+pub(crate) use budget::*;
 mod indexers;
 mod models;
 mod nntp;

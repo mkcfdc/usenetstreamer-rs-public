@@ -3,7 +3,7 @@
 //! rate-limit backoffs, and caches outcomes in Redis so search latency stays low.
 
 use crate::cache::{keys, AVAIL_MISSING_TTL_SEC, AVAIL_OK_TTL_SEC};
-use crate::http::nzb_proxy::fetch_nzb_bytes;
+use crate::http::nzb_proxy::{cached_nzb, fetch_nzb_background};
 use crate::http::play::DEFAULT_SERVER_URL;
 use crate::AppState;
 use serde::Deserialize;
@@ -55,7 +55,7 @@ fn check_timeout_ms() -> u64 {
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .map(|ms| ms.clamp(500, 15_000))
-        .unwrap_or(4000)
+        .unwrap_or(6000)
 }
 
 fn server_url(state: &AppState) -> String {
@@ -109,7 +109,7 @@ async fn check(
         return None;
     }
 
-    let (nzb_bytes, _) = match fetch_nzb_bytes(
+    let (nzb_bytes, _) = match fetch_nzb_background(
         state,
         redis_url,
         &target.hash,
@@ -125,14 +125,21 @@ async fn check(
     let nzb_text = String::from_utf8_lossy(&nzb_bytes);
     let timeout_ms = check_timeout_ms();
     let url = format!("{}/nzb/check", server);
+    // Without AVAIL_CHECK_SAMPLES, the streaming server uses its own default.
+    let mut payload = serde_json::json!({
+        "nzb": nzb_text,
+        "timeoutMs": timeout_ms,
+    });
+    if let Some(n) = std::env::var("AVAIL_CHECK_SAMPLES")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+    {
+        payload["sample"] = serde_json::json!(n.clamp(1, 100));
+    }
     let resp = match state
         .http
         .post(&url)
-        .json(&serde_json::json!({
-            "nzb": nzb_text,
-            "sample": 3,
-            "timeoutMs": timeout_ms,
-        }))
+        .json(&payload)
         .timeout(Duration::from_millis(timeout_ms + 1500))
         .send()
         .await
@@ -142,7 +149,7 @@ async fn check(
     };
 
     let parsed: ServerCheckResponse = resp.json().await.ok()?;
-    let verdict = if parsed.available && parsed.checked > 0 && (!force || parsed.errors == 0) {
+    let verdict = if parsed.available && parsed.checked > 0 && parsed.errors == 0 {
         state
             .cache
             .set_string(redis_url, &avail_key, AVAIL_OK, AVAIL_OK_TTL_SEC)
@@ -175,16 +182,17 @@ pub fn schedule_background_checks(
     state: Arc<AppState>,
     redis_url: String,
     targets: Vec<CheckTarget>,
-) {
+) -> Vec<tokio::task::JoinHandle<()>> {
+    let mut handles = Vec::new();
     if !check_enabled() || targets.is_empty() {
-        return;
+        return handles;
     }
     let sem = limiter().clone();
     for target in targets {
         let state = state.clone();
         let redis_url = redis_url.clone();
         let sem = sem.clone();
-        tokio::spawn(async move {
+        handles.push(tokio::spawn(async move {
             let Ok(_permit) = sem.acquire_owned().await else {
                 return;
             };
@@ -196,8 +204,127 @@ pub fn schedule_background_checks(
                     check_one(&state_ref, &redis_url, &target).await
                 })
                 .await;
-        });
+        }));
     }
+    handles
+}
+
+fn env_enabled(name: &str, default: bool) -> bool {
+    match std::env::var(name) {
+        Ok(v) => !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        ),
+        Err(_) => default,
+    }
+}
+
+/// After this search's checks finish, prewarm the best verified release using only
+/// an NZB that is already cached.
+pub(crate) fn schedule_prewarm(
+    state: Arc<AppState>,
+    redis_url: String,
+    ranked: Vec<(&'static str, CheckTarget)>,
+    checks: Vec<tokio::task::JoinHandle<()>>,
+) {
+    if !env_enabled("PREWARM_ENABLED", true) || ranked.is_empty() {
+        return;
+    }
+    let generation = state
+        .prewarm_generation
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        + 1;
+    tokio::spawn(async move {
+        let waited = tokio::time::timeout(Duration::from_secs(60), async {
+            for h in checks {
+                let _ = h.await;
+            }
+        })
+        .await;
+        if waited.is_err() {
+            return;
+        }
+        let _guard = state.prewarm_lock.lock().await;
+        let current = || {
+            state
+                .prewarm_generation
+                .load(std::sync::atomic::Ordering::SeqCst)
+                == generation
+        };
+        if !current() {
+            return;
+        }
+        let server = server_url(&state);
+        if !(server.starts_with("http://") || server.starts_with("https://")) {
+            return;
+        }
+        let per_resolution = env_enabled("PREWARM_PER_RESOLUTION", false);
+        let mut done: Vec<&'static str> = Vec::new();
+        for (resolution, target) in ranked {
+            if !current() {
+                break;
+            }
+            if done.contains(&resolution) {
+                continue;
+            }
+            let avail = state
+                .cache
+                .get_string(&redis_url, &keys::availability(&target.hash))
+                .await;
+            if avail.as_deref() != Some(AVAIL_OK) {
+                continue;
+            }
+            let failed = crate::http::play::failed_release_key(&target.download_url);
+            if state.cache.get_string(&redis_url, &failed).await.is_some() {
+                continue;
+            }
+            // Only the best verified release is eligible; never download an NZB here.
+            done.push(resolution);
+            if state.prewarm_recent.get(&target.hash).await.is_some() {
+                if !per_resolution {
+                    break;
+                }
+                continue;
+            }
+            let Some(nzb) = cached_nzb(&state, &redis_url, &target.hash).await else {
+                if !per_resolution {
+                    break;
+                }
+                continue;
+            };
+            let Ok(nzb) = std::str::from_utf8(&nzb) else {
+                if !per_resolution {
+                    break;
+                }
+                continue;
+            };
+            state.prewarm_recent.insert(target.hash.clone(), ()).await;
+            let result = state
+                .http
+                .post(format!("{}/nzb/prewarm", server))
+                .json(&serde_json::json!({ "nzb": nzb }))
+                .timeout(Duration::from_secs(35))
+                .send()
+                .await;
+            let value = match result {
+                Ok(r) if r.status().is_success() => r.json::<serde_json::Value>().await.ok(),
+                _ => None,
+            };
+            let status = value
+                .as_ref()
+                .and_then(|v| v.get("status"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("error");
+            tracing::info!(hash = %target.hash, status, "[Prewarm] release prefetch");
+            if !matches!(status, "warmed" | "already-warm") {
+                state.prewarm_recent.invalidate(&target.hash).await;
+                break;
+            }
+            if !per_resolution {
+                break;
+            }
+        }
+    });
 }
 
 /// Recheck a release whose failure mark is transient or of unknown cause.
@@ -250,9 +377,14 @@ pub async fn recheck_failure(
 }
 
 /// Start rechecks in the background, at most once per minute per release.
-pub fn schedule_rechecks(state: Arc<AppState>, redis_url: String, targets: Vec<CheckTarget>) {
+pub fn schedule_rechecks(
+    state: Arc<AppState>,
+    redis_url: String,
+    targets: Vec<CheckTarget>,
+) -> Vec<tokio::task::JoinHandle<()>> {
+    let mut handles = Vec::new();
     if !check_enabled() || targets.is_empty() {
-        return;
+        return handles;
     }
     static RECENT: OnceLock<
         std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
@@ -276,11 +408,12 @@ pub fn schedule_rechecks(state: Arc<AppState>, redis_url: String, targets: Vec<C
         let state = state.clone();
         let redis_url = redis_url.clone();
         let sem = limiter().clone();
-        tokio::spawn(async move {
+        handles.push(tokio::spawn(async move {
             let Ok(_permit) = sem.acquire_owned().await else {
                 return;
             };
             recheck_failure(&state, &redis_url, &target).await;
-        });
+        }));
     }
+    handles
 }

@@ -217,14 +217,38 @@ pub async fn stream_handler(
             selected.push((bad_label, cand));
         }
     }
-    if !bg_targets.is_empty() {
-        crate::availability::schedule_background_checks(
+    let mut check_handles = crate::availability::schedule_background_checks(
+        state.clone(),
+        redis_url.clone(),
+        bg_targets,
+    );
+    check_handles.extend(crate::availability::schedule_rechecks(
+        state.clone(),
+        redis_url.clone(),
+        rechecks,
+    ));
+    if !official_compat {
+        let ranked = selected
+            .iter()
+            .filter(|(bad, _)| bad.is_none())
+            .map(|(_, cand)| {
+                (
+                    crate::release::detect_resolution(&cand.result.title),
+                    crate::availability::CheckTarget {
+                        hash: md5_hex(&cand.result.download_url),
+                        download_url: cand.result.download_url.clone(),
+                        indexer: cand.result.indexer.clone(),
+                    },
+                )
+            })
+            .collect();
+        crate::availability::schedule_prewarm(
             state.clone(),
             redis_url.clone(),
-            bg_targets,
+            ranked,
+            check_handles,
         );
     }
-    crate::availability::schedule_rechecks(state.clone(), redis_url.clone(), rechecks);
 
     let hashes: Vec<String> = selected
         .iter()

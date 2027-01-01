@@ -167,6 +167,7 @@ fn decode_response(
 }
 
 pub(super) async fn fetch_remote(
+    db: &crate::db::Db,
     http: &reqwest::Client,
     indexer: &Indexer,
     base_params: &[(String, String)],
@@ -227,6 +228,8 @@ pub(super) async fn fetch_remote(
         } else {
             req = req.header("Accept", "application/rss+xml, application/xml, text/xml");
         }
+        let budget_key = crate::db::BudgetKey::indexer(indexer);
+        db.record_indexer_api(&budget_key);
         let resp = match req.send().await {
             Ok(r) => r,
             Err(e) => {
@@ -239,12 +242,14 @@ pub(super) async fn fetch_remote(
             }
         };
         let status = resp.status();
+        let limit_headers = resp.headers().clone();
         crate::http::trace::indexer_http(status.as_u16());
         let mut headers = reqwest::header::HeaderMap::new();
         for v in resp.headers().get_all(reqwest::header::RETRY_AFTER) {
             headers.append(reqwest::header::RETRY_AFTER, v.clone());
         }
         if status.as_u16() == 429 {
+            db.record_indexer_limits(&budget_key, crate::db::parse_limits(&limit_headers, None));
             rate_limit(&headers);
             return fail(false);
         }
@@ -264,6 +269,11 @@ pub(super) async fn fetch_remote(
             .trim_start()
             .trim_start_matches('\u{feff}')
             .trim_start();
+
+        db.record_indexer_limits(
+            &budget_key,
+            crate::db::parse_limits(&limit_headers, Some(trimmed)),
+        );
 
         match decode_response(
             &indexer.name,

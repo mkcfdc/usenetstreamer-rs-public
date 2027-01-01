@@ -98,6 +98,7 @@ pub async fn api_health(State(state): State<Arc<AppState>>) -> Response {
         "healthy": missing.is_empty(),
         "missing": missing,
         "redis": redis_ok,
+        "backgroundNzbBudget": state.db.indexer_budget_status(),
         "enabledIndexers": enabled_indexers,
         "mode": if state.cfg.official_server_compat() { "official_compat" } else { "private" }
     }))

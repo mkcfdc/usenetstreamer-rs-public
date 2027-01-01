@@ -117,8 +117,22 @@ pub async fn nzb_hash_proxy_handler(
     .await
 }
 
-/// Fetch NZB bytes from cache or upstream indexer, enforcing indexer 429 backoff
-/// and caching bodies up to `NZB_CACHE_MAX_BYTES`.
+pub(crate) const LARGE_NZB_CACHE_BYTES: u32 = 32 * 1024 * 1024;
+
+pub(crate) async fn cached_nzb(
+    state: &AppState,
+    redis_url: &str,
+    id: &str,
+) -> Option<bytes::Bytes> {
+    if let Some(cached_b64) = state.cache.get_string(redis_url, &keys::nzb_body(id)).await {
+        if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(cached_b64) {
+            return Some(bytes::Bytes::from(decoded));
+        }
+    }
+    state.large_nzbs.get(id).await
+}
+
+/// User-initiated NZB download. Not limited by the background budget.
 pub(crate) async fn fetch_nzb_bytes(
     state: &AppState,
     redis_url: &str,
@@ -126,11 +140,75 @@ pub(crate) async fn fetch_nzb_bytes(
     download_url: &str,
     indexer_name: Option<&str>,
 ) -> Result<(bytes::Bytes, String), (StatusCode, String)> {
-    let body_key = keys::nzb_body(id);
-    if let Some(cached_b64) = state.cache.get_string(redis_url, &body_key).await {
-        if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(cached_b64) {
-            return Ok((bytes::Bytes::from(decoded), "application/x-nzb".to_string()));
-        }
+    fetch_deduped(state, redis_url, id, download_url, indexer_name, false).await
+}
+
+pub(crate) async fn fetch_nzb_background(
+    state: &AppState,
+    redis_url: &str,
+    id: &str,
+    download_url: &str,
+    indexer_name: Option<&str>,
+) -> Result<(bytes::Bytes, String), (StatusCode, String)> {
+    fetch_deduped(state, redis_url, id, download_url, indexer_name, true).await
+}
+
+/// Coalesce downloads of the same NZB. A waiter rechecks the cache after the
+/// current download finishes.
+async fn fetch_deduped(
+    state: &AppState,
+    redis_url: &str,
+    id: &str,
+    download_url: &str,
+    indexer_name: Option<&str>,
+    background: bool,
+) -> Result<(bytes::Bytes, String), (StatusCode, String)> {
+    if let Some(cached) = cached_nzb(state, redis_url, id).await {
+        return Ok((cached, "application/x-nzb".to_string()));
+    }
+    let lock = format!("nzb-download:{}", id);
+    state
+        .cache
+        .single_flight(&lock, || async {
+            if background {
+                // Avoid repeating a download that just failed for all waiting checks.
+                if state.nzb_background_failures.get(id).await.is_some() {
+                    return Err((
+                        StatusCode::BAD_GATEWAY,
+                        "Recent background NZB download failed".to_string(),
+                    ));
+                }
+            }
+            let result =
+                fetch_nzb_inner(state, redis_url, id, download_url, indexer_name, background).await;
+            if background {
+                if let Err((code, _)) = &result {
+                    // A budget refusal is not an upstream failure.
+                    if *code != StatusCode::TOO_MANY_REQUESTS {
+                        state
+                            .nzb_background_failures
+                            .insert(id.to_string(), ())
+                            .await;
+                    }
+                }
+            }
+            result
+        })
+        .await
+}
+
+/// Fetch NZB bytes from cache or upstream indexer, enforcing indexer 429 backoff
+/// and caching bodies up to `NZB_CACHE_MAX_BYTES`.
+async fn fetch_nzb_inner(
+    state: &AppState,
+    redis_url: &str,
+    id: &str,
+    download_url: &str,
+    indexer_name: Option<&str>,
+    background: bool,
+) -> Result<(bytes::Bytes, String), (StatusCode, String)> {
+    if let Some(cached) = cached_nzb(state, redis_url, id).await {
+        return Ok((cached, "application/x-nzb".to_string()));
     }
 
     let limit_info = indexer_limit_key(state, indexer_name, download_url);
@@ -154,6 +232,16 @@ pub(crate) async fn fetch_nzb_bytes(
         .await
         .unwrap_or_else(|| download_url.to_string());
 
+    let budget_key =
+        crate::db::BudgetKey::resolve(&state.db, indexer_name, download_url, Some(&target));
+    if background {
+        if let Err(reason) = state.db.reserve_background_nzb(&budget_key) {
+            return Err((StatusCode::TOO_MANY_REQUESTS, reason));
+        }
+    } else {
+        state.db.record_playback_nzb(&budget_key);
+    }
+
     let resp = match state
         .http_no_redirect
         .get(&target)
@@ -172,6 +260,9 @@ pub(crate) async fn fetch_nzb_bytes(
         }
     };
 
+    state
+        .db
+        .record_indexer_limits(&budget_key, crate::db::parse_limits(resp.headers(), None));
     let final_resp = if matches!(resp.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
         let Some(loc) = resp
             .headers()
@@ -193,6 +284,16 @@ pub(crate) async fn fetch_nzb_bytes(
             .cache
             .set_string(redis_url, &resolved_key, &abs, RESOLVED_NZB_TTL_SEC)
             .await;
+        if background {
+            let redirect_key =
+                crate::db::BudgetKey::resolve(&state.db, indexer_name, download_url, Some(&abs));
+            if redirect_key.in_backoff() {
+                return Err((
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Indexer is currently rate limited".to_string(),
+                ));
+            }
+        }
         drop(resp);
         match state
             .http
@@ -220,7 +321,11 @@ pub(crate) async fn fetch_nzb_bytes(
         resp
     };
 
+    let final_headers = final_resp.headers().clone();
     if !final_resp.status().is_success() {
+        state
+            .db
+            .record_indexer_limits(&budget_key, crate::db::parse_limits(&final_headers, None));
         let code = final_resp.status();
         if code == StatusCode::TOO_MANY_REQUESTS {
             if let Some((ref name, ref limit_key)) = limit_info {
@@ -276,11 +381,45 @@ pub(crate) async fn fetch_nzb_bytes(
         }
     };
 
+    // Limits may be present in a small error document returned instead of an NZB.
+    let error_doc = if body.len() < 16_384 && !body.windows(4).any(|w| w == b"<nzb") {
+        std::str::from_utf8(&body).ok()
+    } else {
+        None
+    };
+    state.db.record_indexer_limits(
+        &budget_key,
+        crate::db::parse_limits(&final_headers, error_doc),
+    );
+    if background {
+        if let Some(doc) = error_doc {
+            if let Some((code, desc)) = crate::indexer::newznab::budget_xml_error(doc) {
+                if code == "429"
+                    || code == "500" && crate::indexer::status::is_limit_text(&desc)
+                    || crate::indexer::status::is_limit_text(&desc)
+                {
+                    for k in &budget_key.backoff {
+                        crate::indexer::status::rate_limited(Some(&final_headers), k);
+                    }
+                }
+                // Do not cache an error document as an NZB.
+                return Err((
+                    StatusCode::BAD_GATEWAY,
+                    "Indexer returned an error instead of an NZB".to_string(),
+                ));
+            }
+        }
+    }
+
+    if body.len() > max_cached_nzb_bytes() && body.len() <= LARGE_NZB_CACHE_BYTES as usize {
+        state.large_nzbs.insert(id.to_string(), body.clone()).await;
+    }
+
     if !body.is_empty() && body.len() <= max_cached_nzb_bytes() {
         let encoded = base64::engine::general_purpose::STANDARD.encode(&body);
         state
             .cache
-            .set_string(redis_url, &body_key, &encoded, NZB_BODY_TTL_SEC)
+            .set_string(redis_url, &keys::nzb_body(id), &encoded, NZB_BODY_TTL_SEC)
             .await;
     }
 

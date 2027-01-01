@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Prewarming of the best verified release and a persistent per-indexer daily budget for background NZB downloads.
 - Initial public release of the Rust port of UsenetStreamer: private-mode NZB streaming through stremio-server-rs, direct Newznab, Prowlarr and NZBHydra2 search, optional NZBCheck filtering, LAN-only configuration page with install links, optional HTTPS listener and reverse-proxy support.
 - Direct HTTP playback (`/play/<token>`) with `redirect` and `proxy` modes, Range support, automatic session recreation, and a fallback video for releases that cannot be played.
 - Search caching, per-indexer rate-limit backoff, search deadlines and redacted request tracing.

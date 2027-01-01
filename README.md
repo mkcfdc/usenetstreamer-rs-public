@@ -186,6 +186,17 @@ See [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
 - Releases confirmed unavailable on all providers, or that failed permanently (missing articles, corrupted data, unreadable or unsupported archives, sample only), are omitted from the list for 24 hours.
 - A release interrupted for a transient or unknown reason is shown last while it is rechecked in the background. It returns to normal if the check succeeds and is hidden if articles are missing. Closing the player or seeking never marks a release as failed.
 
+## Background availability checks and API budget
+
+- Background checks omit `sample` by default and use the streaming server's default (20 segments). Set `AVAIL_CHECK_SAMPLES` to override it.
+- `PREWARM_ENABLED` (default `true`): after availability checks finish, asks the streaming server to prewarm the highest-ranked release verified as available. Only already cached NZBs are used. Set `PREWARM_PER_RESOLUTION=true` to prewarm the best verified release in each resolution instead.
+- `BACKGROUND_NZB_DAILY_LIMIT` (default `50`): maximum background NZB downloads per indexer per UTC day, resetting at 00:00 UTC. `0` disables background downloads.
+- `BACKGROUND_NZB_DAILY_LIMITS` (default empty): per-indexer overrides, for example `NZBGeek=50,NZBPlanet=20`, or a JSON object.
+- `BACKGROUND_INDEXER_LIMIT_PERCENT` (default `80`): stop background downloads when the indexer's reported API or grab usage reaches this percentage. Limits are read passively from indexer search responses, NZB download responses, headers, and configuration tests; no extra indexer requests are made for this.
+- Background downloads also skip indexers in backoff. Cached NZBs and concurrent downloads of the same NZB are reused. Counts are stored in the SQLite database and survive restarts.
+- User-initiated NZB downloads do not consume the background budget. Existing indexer backoff still applies to all downloads.
+- `/api/health` includes counts and remaining budgets under `backgroundNzbBudget`, without API keys. Each background download is also logged with its remaining budget.
+
 ## Limitations
 
 - Compressed RAR archives are not supported. Releases packed in compressed RARs (and other unsupported archive types) play the fallback video. Stored (uncompressed) RAR and plain video files are handled by stremio-server-rs.

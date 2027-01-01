@@ -124,6 +124,7 @@ pub async fn search_direct(
                         (Vec::new(), false, long)
                     } else {
                         let result = crate::indexer::status::track(fetch_remote(
+                            db,
                             http,
                             idx,
                             base_params,

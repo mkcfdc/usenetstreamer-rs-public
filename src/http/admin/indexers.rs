@@ -124,7 +124,16 @@ pub async fn test_indexer(
         .await;
     match resp {
         Ok(r) if r.status().is_success() => {
+            let headers = r.headers().clone();
             let txt = r.text().await.unwrap_or_default();
+            for i in state.db.get_all_indexers() {
+                if i.url.trim_end_matches('/') == req.url.trim().trim_end_matches('/') {
+                    let key = crate::db::BudgetKey::indexer(&i);
+                    state
+                        .db
+                        .record_indexer_limits(&key, crate::db::parse_limits(&headers, Some(&txt)));
+                }
+            }
             if txt.contains("<caps>") || txt.contains("<categories>") {
                 Json(json!({ "success": true, "message": "Connection Successful!" }))
                     .into_response()

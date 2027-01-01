@@ -12,3 +12,5 @@ use xml::parse_newznab_xml;
 use xml::safe_code;
 use xml::safe_error;
 use xml::xml_error;
+
+pub(crate) use self::xml::xml_error as budget_xml_error;

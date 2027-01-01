@@ -110,7 +110,7 @@ pub(super) fn newznab_attr(block: &str, name: &str) -> Option<String> {
     None
 }
 
-pub(super) fn xml_error(xml: &str) -> Option<(String, String)> {
+pub(crate) fn xml_error(xml: &str) -> Option<(String, String)> {
     let lower = xml.to_ascii_lowercase();
     let start = lower.find("<error")?;
     let tag_end = xml[start..].find('>')? + start;

@@ -25,6 +25,11 @@ pub struct AppState {
     pub http: reqwest::Client,
     pub http_no_redirect: reqwest::Client,
     pub tls: Arc<tls::TlsState>,
+    pub large_nzbs: moka::future::Cache<String, bytes::Bytes>,
+    pub nzb_background_failures: moka::future::Cache<String, ()>,
+    pub prewarm_recent: moka::future::Cache<String, ()>,
+    pub prewarm_generation: std::sync::atomic::AtomicU64,
+    pub prewarm_lock: tokio::sync::Mutex<()>,
 }
 
 impl AppState {
@@ -49,6 +54,21 @@ impl AppState {
             http,
             http_no_redirect,
             tls: Arc::new(tls::TlsState::default()),
+            large_nzbs: moka::future::Cache::builder()
+                .max_capacity(32 * 1024 * 1024)
+                .weigher(|_k: &String, v: &bytes::Bytes| u32::try_from(v.len()).unwrap_or(u32::MAX))
+                .time_to_live(std::time::Duration::from_secs(6 * 3600))
+                .build(),
+            nzb_background_failures: moka::future::Cache::builder()
+                .max_capacity(1000)
+                .time_to_live(std::time::Duration::from_secs(10 * 60))
+                .build(),
+            prewarm_generation: std::sync::atomic::AtomicU64::new(0),
+            prewarm_lock: tokio::sync::Mutex::new(()),
+            prewarm_recent: moka::future::Cache::builder()
+                .max_capacity(1000)
+                .time_to_live(std::time::Duration::from_secs(10 * 60))
+                .build(),
         }
     }
 }
