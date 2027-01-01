@@ -214,5 +214,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
 | --- | --- | --- |
 | `AVAIL_CHECK_ENABLED` | `true` | Enable background Usenet article availability probes via `stremio-server-rs` `POST /nzb/check` |
 | `AVAIL_CHECK_MAX_PER_RES` | `2` | Max uncached releases per resolution probed in the background per search (clamped `0..=5`, max 6 per search) |
-| `AVAIL_CHECK_TIMEOUT_MS` | `4000` | Per-release NNTP `STAT` probe deadline in milliseconds (clamped `500..=15000`) |
+| `AVAIL_CHECK_TIMEOUT_MS` | `6000` | Per-release NNTP `STAT` probe deadline in milliseconds (clamped `500..=15000`) |
 | `NZB_CACHE_MAX_BYTES` | `4194304` | Max size in bytes for caching downloaded NZB bodies in Redis / L1 cache (default 4 MiB, 6 h TTL) |
