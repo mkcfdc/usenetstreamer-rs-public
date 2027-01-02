@@ -28,7 +28,9 @@ Licensed under the **ISC License** (see [LICENSE](LICENSE)). Based on [Sanket922
 
 ## Performance
 
-In a side-by-side test against the original Deno add-on with NZBDav, cached searches were about 1.6x faster (and about 12 ms once NZBCheck results are cached), playback started about 2x faster, and idle memory was about 4.6x lower. See [BENCHMARK.md](BENCHMARK.md) for the full numbers and how they were measured.
+In a December 2026 side-by-side test against the original Deno add-on with NZBDav, cached searches were about 1.6x faster (and about 12 ms once NZBCheck results are cached), playback started about 2x faster, and idle memory was about 4.6x lower. See [BENCHMARK.md](BENCHMARK.md) for the full numbers and how they were measured.
+
+In the 2027-01-01 mock rerun, warm searches took 31.26 ms median, compared with 3.08 ms in the December mock test and 24.96 ms for an earlier build measured alongside it.
 
 ## Quick start (Docker Compose)
 

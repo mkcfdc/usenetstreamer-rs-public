@@ -76,6 +76,23 @@ A 74 GB 2160p remux streamed directly over NNTP:
 
 ---
 
+## Rerun on 2027-01-01
+
+Mock benchmark on the same 6-vCPU VM after enabling AVX2: mock Redis and 50 mock releases, with no indexer searches and no Usenet provider fetches. The current image is `b948225`. An earlier image from the same morning (`08f5847`) ran in the same isolated container for comparison.
+
+| Metric | Previously recorded | Current (b948225) | Change | Earlier build rerun (08f5847) |
+|---|---:|---:|---:|---:|
+| Warm search median | 3.08 ms | 31.26 ms | +915.0% | 24.96 ms |
+| Warm search p95 | 4.10 ms | 47.58 ms | +1060.6% | 37.89 ms |
+| CPU per warm search | 2.08 ms | 19.90 ms | +856.7% | 15.25 ms |
+| First search after startup | 18.68 ms | 176.13 ms | +842.9% | 126.21 ms |
+| Idle memory | 6.7 MB | 6.7 MiB | — | 8.9 MiB |
+| Warm search with cached NZBCheck | 11.5 ms (live deployment) | 41.4 ms | — | 36.2 ms |
+
+Cached searches are slower than both the December result and this morning's earlier build. The current build sent 236 Redis commands per warm search, compared with 175 for `08f5847` in this rerun. This is a performance regression. The current add-on uses less memory during the side-by-side rerun.
+
+Real deployment tests with indexers and a Usenet provider were not rerun. The streaming server's mock NZB measurements are in [stremio-server-rs BENCHMARK.md](https://github.com/mkcfdc/stremio-server-rs/blob/main/BENCHMARK.md#nzb-streaming).
+
 ## Notes
 
 - Cold search time depends almost entirely on how fast your indexers answer. The add-on returns partial results after 4 s and stops waiting on indexers at 6 s.
