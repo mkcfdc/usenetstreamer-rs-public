@@ -19,7 +19,7 @@ Licensed under the **ISC License** (see [LICENSE](LICENSE)). Based on [Sanket922
 - **Private mode** (default): no Usenet credentials and no indexer API keys in stream responses.
 - Direct HTTP playback through stremio-server-rs, with `redirect` or `proxy` mode, HTTP Range support and automatic session recreation.
 - Optional NZBCheck completeness filtering (fail-open).
-- 4K-first resolution sort (`4K > 2K > 1080p > 720p > Unknown`), Cinemeta and TMDB metadata.
+- Deduplication that keeps resolution variants and alternate copies, device-aware compatibility ranking (4K-first by default, 720p/1080p-first for Roku), HDR10 alternate streams for Dolby Vision releases, Cinemeta and TMDB metadata.
 - Search caching, per-indexer backoff on rate limits, and search deadlines.
 - Releases that cannot be played return a short fallback video and are moved down the list for 24 hours.
 - LAN-only configuration page at `/configure` with install links and masked credentials.
@@ -48,7 +48,7 @@ docker compose ps
 
 Then open `http://<your-server-lan-ip>:7000/configure` from a device on your LAN, add your indexers, and use the install link on that page (see [Install](#install-in-stremio)).
 
-While the image is not yet published, or to run your own build, uncomment `build: .` in the compose file and run `docker compose up -d --build`.
+To run your own build, uncomment `build: .` in the compose file and run `docker compose up -d --build`.
 
 ### Usenet provider setup (on the streaming server)
 
@@ -62,6 +62,8 @@ In private mode the add-on never sends Usenet credentials. The streaming server 
   { "host": "news.example-provider.com", "port": 563, "tls": true, "user": "your-username", "pass": "your-password", "connections": 8 }
 ]
 ```
+
+To configure several Usenet providers, list them in this JSON file in failover order.
 
 Restart the `stremio` service after changing provider settings. See the [stremio-server-rs README](https://github.com/mkcfdc/stremio-server-rs#environment-variables) for details.
 
@@ -121,7 +123,7 @@ Settings come from environment variables first, then from the SQLite database (e
 | `NZB_CHECK_API_KEY` | *(empty, disabled)* | NZBCheck API key. NZBCheck is used only when a real key is set |
 | `STREMIO_SERVER_URL` | `http://127.0.0.1:11470` | stremio-server-rs address used by the add-on |
 | `STREMIO_SERVER_PUBLIC_URL` | *(empty)* | stremio-server-rs address reachable by players, used by `redirect` mode |
-| `HDR10_SERVER_URL` | `http://192.168.0.207:11470` | Streaming server address reachable by players, used for HDR10 alternate streams. Set to `off` to disable these entries. |
+| `HDR10_SERVER_URL` | deployment-specific built-in address (set explicitly for your server) | Streaming server address reachable by players, used for HDR10 alternate streams. Set to `off` to disable these entries. |
 | `PLAYBACK_MODE` | `redirect` (`proxy` in the Compose file) | `redirect` or `proxy` |
 | `OFFICIAL_SERVER_COMPAT` | `false` | `true` enables the experimental official-server compatibility mode |
 | `ADDON_ID` | `com.usenet.streamer` | Manifest ID, e.g. to run a second instance side by side |
@@ -187,6 +189,13 @@ See [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
 - Releases confirmed unavailable on all providers, or that failed permanently (missing articles, corrupted data, unreadable or unsupported archives, sample only), are omitted from the list for 24 hours.
 - A release interrupted for a transient or unknown reason is shown last while it is rechecked in the background. It returns to normal if the check succeeds and is hidden if articles are missing. Closing the player or seeking never marks a release as failed.
 
+### Duplicates and ranking
+
+- Releases are deduplicated by their full normalized title, ignoring case, punctuation and file extensions. Different resolutions and dynamic ranges remain separate entries. Each entry keeps up to three alternate copies, preferring different indexers. If the primary copy is confirmed unavailable, a viable alternate is listed instead.
+- By default, releases are grouped by resolution: 4K, 2K, 1080p, 720p, then unknown.
+- Within a resolution, SDR and HDR releases without Dolby Vision rank first, followed by Dolby Vision with an HDR fallback, then Dolby Vision only. Confirmed available releases (⚡) get a bonus, and CAM/telesync releases are ranked lower. Releases with an unresolved transient failure go last.
+- **Roku profile** (header `X-Device-Profile: roku` or `X-Stremio-Device: roku`, query `device=roku` or `profile=roku`, or a `roku-stremio` user agent): 720p comes first, then 1080p, then SD and unknown. It prefers 8-bit H.264 and AAC/AC3/EAC3 audio, and ranks 10-bit H.264, AV1/VP9 and releases with only DTS/TrueHD audio lower.
+
 ### Auto-play next episode (`behaviorHints.bingeGroup`)
 
 Official Stremio apps auto-play the next episode from a stream with exactly the same `behaviorHints.bingeGroup`. The group is case-sensitive and has the stable format `nzb-{resolution}-{dynamic range}`. It is the same for every device profile.
@@ -208,7 +217,7 @@ For each Dolby Vision release, the default device profile also returns an **HDR1
 
 No alternate entry is returned for the Roku profile, which handles playback itself, or when the release or filename identifies Dolby Vision profile 5. Profile 5 has no HDR10 base layer. If an unknown profile turns out to be profile 5, the streaming server refuses playback with HTTP 422; choose the original stream instead.
 
-The HLS URL embeds the full add-on `/play/<token>` URL. This is the same short-lived opaque token as the original stream and does not contain indexer or add-on API keys. The streaming server must be able to reach the add-on address, and players must be on a network that can reach `HDR10_SERVER_URL`. Embedded subtitles and additional audio tracks are not included in the remuxed HLS output; use external subtitles if needed.
+The HLS URL embeds the full add-on `/play/<token>` URL. This is the same short-lived opaque token as the original stream and does not contain indexer or add-on API keys. The streaming server must be able to reach the add-on address, and players must be on a network that can reach `HDR10_SERVER_URL`. The HDR10 entry opens on the default audio track. A current stremio-server-rs supports selecting audio with `audioTrack=N` and exposing embedded text subtitles through `/subtitlesTracks` and `/embedded/N.vtt`. External subtitles also work.
 
 ## Background availability checks and API budget
 
@@ -219,11 +228,13 @@ The HLS URL embeds the full add-on `/play/<token>` URL. This is the same short-l
 - `BACKGROUND_INDEXER_LIMIT_PERCENT` (default `80`): stop background downloads when the indexer's reported API or grab usage reaches this percentage. Limits are read passively from indexer search responses, NZB download responses, headers, and configuration tests; no extra indexer requests are made for this.
 - Background downloads also skip indexers in backoff. Cached NZBs and concurrent downloads of the same NZB are reused. Counts are stored in the SQLite database and survive restarts.
 - User-initiated NZB downloads do not consume the background budget. Existing indexer backoff still applies to all downloads.
+- `INDEXER_API_DAILY_LIMITS` (default empty): optional per-indexer limit on API searches, for example `NZBGeek=100,NZBPlanet=50`. The window follows the indexer's reported reset time, or is a rolling 24 hours if that is unknown.
+- `INDEXER_API_USER_RESERVE` (default `5`): number of API searches per indexer kept exclusively for user-initiated requests. Background searches cannot use this reserve.
 - `/api/health` includes counts and remaining budgets under `backgroundNzbBudget`, without API keys. Each background download is also logged with its remaining budget.
 
 ## Limitations
 
-- Compressed RAR archives are not supported. Releases packed in compressed RARs (and other unsupported archive types) play the fallback video. Stored (uncompressed) RAR and plain video files are handled by stremio-server-rs.
+- Stored (uncompressed) RAR, 7z and ZIP archives and plain video files are streamed directly by stremio-server-rs. Compressed archives must be downloaded and extracted before playback, which delays the start. Encrypted or incomplete archives may return the fallback video.
 - If a release is missing articles on your Usenet provider (for example because they were removed), playback returns the fallback video and the release is hidden from the list for 24 hours. Only another provider that still has the articles can play it.
 - NZBCheck completeness filtering depends on an external service.
 - Search depends on your indexers' API limits.
