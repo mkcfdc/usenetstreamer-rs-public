@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Reliability improvements: XML fallback for indexer responses, partial search caching, NZB caching with HTTP 429 backoff, background availability checks and mid-stream failure tracking.
 
 ### Changed
+- Warm searches remember Redis keys that were recently missing for 5 seconds, so absent status keys are not re-queried on every request. Local writes and deletes clear the entry immediately.
 - Added the January 1 mock benchmark rerun to the documentation, including the slower cached-search results.
 - `behaviorHints.bingeGroup` now includes the dynamic range (`nzb-{resolution}-{dynamic range}`), and stream details are returned in the canonical `description` field.
 - The ⚡ badge now appears only for releases confirmed available or previously played successfully. Releases confirmed unavailable or permanently failed are hidden; transient or unknown failures trigger a new availability check.

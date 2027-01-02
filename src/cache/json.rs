@@ -14,6 +14,7 @@ impl Cache {
         let Ok(payload) = serde_json::to_string(val) else {
             return;
         };
+        self.forget_absent(key).await;
         self.l1_json
             .insert(
                 key.to_string(),
@@ -45,6 +46,9 @@ impl Cache {
                 return Some(parsed);
             }
         }
+        if self.known_absent(key).await {
+            return None;
+        }
         let mut conn = self.get_conn(redis_url).await?;
         let raw_opt: Option<String> = match redis::cmd("JSON.GET")
             .arg(key)
@@ -60,6 +64,9 @@ impl Cache {
                 .ok()
                 .flatten(),
         };
+        if raw_opt.is_none() {
+            self.remember_absent(key).await;
+        }
         let raw = raw_opt?;
         // RedisJSON JSON.GET with "$" returns a JSON array wrapping the root object: "[{...}]"
         let unwrapped = unwrap_redis_json_array(&raw);

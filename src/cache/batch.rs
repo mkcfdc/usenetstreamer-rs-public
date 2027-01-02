@@ -14,7 +14,7 @@ impl Cache {
         for (i, key) in keys.iter().enumerate() {
             if let Some(v) = self.l1_str.get(key).await {
                 out[i] = Some(v.value.to_string());
-            } else {
+            } else if !self.known_absent(key).await {
                 missing.push(i);
             }
         }
@@ -36,17 +36,21 @@ impl Cache {
         match pipe.query_async::<Vec<redis::Value>>(&mut conn).await {
             Ok(values) if values.len() == missing.len() => {
                 for (i, v) in missing.into_iter().zip(values) {
-                    if let Ok(Some(s)) = redis::from_owned_redis_value::<Option<String>>(v) {
-                        self.l1_str
-                            .insert(
-                                keys[i].clone(),
-                                TtlEntry {
-                                    value: Arc::from(s.as_str()),
-                                    ttl: Duration::from_secs(NZB_TOKEN_TTL_SEC),
-                                },
-                            )
-                            .await;
-                        out[i] = Some(s);
+                    match redis::from_owned_redis_value::<Option<String>>(v) {
+                        Ok(Some(s)) => {
+                            self.l1_str
+                                .insert(
+                                    keys[i].clone(),
+                                    TtlEntry {
+                                        value: Arc::from(s.as_str()),
+                                        ttl: Duration::from_secs(NZB_TOKEN_TTL_SEC),
+                                    },
+                                )
+                                .await;
+                            out[i] = Some(s);
+                        }
+                        Ok(None) => self.remember_absent(&keys[i]).await,
+                        Err(_) => {}
                     }
                 }
             }
@@ -76,7 +80,9 @@ impl Cache {
                     continue;
                 }
             }
-            missing.push(i);
+            if !self.known_absent(key).await {
+                missing.push(i);
+            }
         }
         if missing.is_empty() {
             return out;
@@ -112,7 +118,7 @@ impl Cache {
                                 out[i] = Some(parsed);
                             }
                         }
-                        Ok(None) => {}
+                        Ok(None) => self.remember_absent(&keys[i]).await,
                         Err(_) => out[i] = self.get_json(redis_url, &keys[i]).await,
                     }
                 }
@@ -138,6 +144,7 @@ impl Cache {
             let Ok(payload) = serde_json::to_string(val) else {
                 continue;
             };
+            self.forget_absent(key).await;
             self.l1_json
                 .insert(
                     key.clone(),

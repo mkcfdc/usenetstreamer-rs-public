@@ -19,6 +19,25 @@ struct TtlEntry {
     ttl: Duration,
 }
 
+/// How long a missing key is remembered locally. Writes through this process
+/// clear the entry immediately; writes from another process become visible
+/// after at most this long.
+const ABSENT_TTL: Duration = Duration::from_secs(5);
+
+impl Cache {
+    async fn known_absent(&self, key: &str) -> bool {
+        self.l1_absent.get(key).await.is_some()
+    }
+
+    async fn remember_absent(&self, key: &str) {
+        self.l1_absent.insert(key.to_string(), ()).await;
+    }
+
+    async fn forget_absent(&self, key: &str) {
+        self.l1_absent.invalidate(key).await;
+    }
+}
+
 struct PerEntryTtl;
 
 impl Expiry<String, TtlEntry> for PerEntryTtl {
@@ -39,6 +58,9 @@ pub struct Cache {
     l1_json: MokaCache<String, TtlEntry>,
     /// In-process cache for opaque tokens and resolved URLs.
     l1_str: MokaCache<String, TtlEntry>,
+    /// Keys that Redis recently reported as missing, remembered briefly so warm
+    /// searches do not re-query the same absent status keys on every request.
+    l1_absent: MokaCache<String, ()>,
     inflight: Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>,
 }
 
@@ -57,6 +79,10 @@ impl Cache {
             l1_str: MokaCache::builder()
                 .max_capacity(8000)
                 .expire_after(PerEntryTtl)
+                .build(),
+            l1_absent: MokaCache::builder()
+                .max_capacity(20_000)
+                .time_to_live(ABSENT_TTL)
                 .build(),
             inflight: Mutex::new(std::collections::HashMap::new()),
         })

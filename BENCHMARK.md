@@ -91,6 +91,19 @@ Mock benchmark on the same 6-vCPU VM after enabling AVX2: mock Redis and 50 mock
 
 Cached searches are slower than both the December result and this morning's earlier build. The current build sent 236 Redis commands per warm search, compared with 175 for `08f5847` in this rerun. This is a performance regression. The current add-on uses less memory during the side-by-side rerun.
 
+### Follow-up A/B (2027-01-01 evening)
+
+The same mock benchmark (mock Redis, 50 mock releases, no indexer searches) was run back to back on the same VM, alternating builds over 3 rounds:
+
+| Build | Warm search median | Redis commands per warm search |
+|---|---:|---:|
+| December image (`latest`) | 17.3–17.9 ms | — |
+| `08f5847` | 24.2–26.0 ms | about 175 |
+| `7faf77e`, `03a6513`, `b948225` | 30.8–33.6 ms | about 236 |
+| Fixed build | 11.96–12.32 ms | about 41 |
+
+The December image itself measures about 17.5 ms in this environment, so the 3.08 ms December figure reflects a different measurement setup rather than a change in the code. The real regression starts at `7faf77e`: warm searches re-queried status keys that do not exist in Redis on every request, because the in-process cache stored hits but not misses. The fix remembers missing keys locally for 5 seconds and clears that entry when this process writes or deletes the key, so a status written by this add-on is visible immediately. Responses were identical to the unfixed build apart from the random listen port in playback URLs.
+
 Real deployment tests with indexers and a Usenet provider were not rerun. The streaming server's mock NZB measurements are in [stremio-server-rs BENCHMARK.md](https://github.com/mkcfdc/stremio-server-rs/blob/main/BENCHMARK.md#nzb-streaming).
 
 ## Notes

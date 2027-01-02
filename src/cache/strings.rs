@@ -7,6 +7,7 @@ use super::*;
 
 impl Cache {
     pub async fn set_string(&self, redis_url: &str, key: &str, val: &str, ttl_sec: u64) {
+        self.forget_absent(key).await;
         self.l1_str
             .insert(
                 key.to_string(),
@@ -30,6 +31,9 @@ impl Cache {
         if let Some(v) = self.l1_str.get(key).await {
             return Some(v.value.to_string());
         }
+        if self.known_absent(key).await {
+            return None;
+        }
         let mut conn = self.get_conn(redis_url).await?;
         let val: Option<String> = redis::cmd("GET")
             .arg(key)
@@ -46,11 +50,14 @@ impl Cache {
                     },
                 )
                 .await;
+        } else {
+            self.remember_absent(key).await;
         }
         val
     }
 
     pub async fn del(&self, redis_url: &str, key: &str) {
+        self.forget_absent(key).await;
         self.l1_str.invalidate(key).await;
         self.l1_json.invalidate(key).await;
         if let Some(mut conn) = self.get_conn(redis_url).await {

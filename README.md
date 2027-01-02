@@ -30,7 +30,7 @@ Licensed under the **ISC License** (see [LICENSE](LICENSE)). Based on [Sanket922
 
 In a December 2026 side-by-side test against the original Deno add-on with NZBDav, cached searches were about 1.6x faster (and about 12 ms once NZBCheck results are cached), playback started about 2x faster, and idle memory was about 4.6x lower. See [BENCHMARK.md](BENCHMARK.md) for the full numbers and how they were measured.
 
-In the 2027-01-01 mock rerun, warm searches took 31.26 ms median, compared with 3.08 ms in the December mock test and 24.96 ms for an earlier build measured alongside it.
+In the 2027-01-01 mock rerun, warm searches took 31.26 ms median, compared with 3.08 ms in the December mock test and 24.96 ms for an earlier build measured alongside it. A later back-to-back A/B showed that the December image measures about 17.5 ms in the same environment, and that a real regression from `7faf77e` (about 25 ms to about 31 ms) came from re-querying missing status keys on every warm search. Remembering missing keys locally for 5 seconds brings warm searches to about 12 ms.
 
 ## Quick start (Docker Compose)
 
