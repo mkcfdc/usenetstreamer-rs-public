@@ -46,6 +46,13 @@ pub fn parse_requested_id(media_type: &str, raw_id: &str) -> RequestedEpisode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiscKind {
+    BluRay,
+    Dvd,
+    Image,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ParsedRelease {
     pub title: String,
@@ -61,11 +68,43 @@ pub struct ParsedRelease {
     pub hdr: bool,
     pub bit_depth: Option<u8>,
     pub is_cam: bool,
+    pub disc_kind: Option<DiscKind>,
     pub group: Option<String>,
     pub season: Option<u32>,
     pub episode: Option<u32>,
     pub is_tv: bool,
     pub languages: Vec<String>,
+}
+
+impl ParsedRelease {
+    pub fn is_disc(&self) -> bool {
+        self.disc_kind.is_some()
+    }
+}
+
+pub(crate) fn detect_disc_kind(raw_title: &str) -> Option<DiscKind> {
+    if regexes::RE_DISC_DVD.is_match(raw_title) {
+        return Some(DiscKind::Dvd);
+    }
+    if regexes::RE_DISC_BD.is_match(raw_title) {
+        return Some(DiscKind::BluRay);
+    }
+    if regexes::RE_DISC_IMG.is_match(raw_title) {
+        if regexes::RE_DVD.is_match(raw_title) {
+            return Some(DiscKind::Dvd);
+        }
+        let upper = raw_title.to_ascii_uppercase();
+        if upper.contains("BLURAY")
+            || upper.contains("BLU-RAY")
+            || upper.contains("UHD")
+            || regexes::RE_2160.is_match(raw_title)
+            || regexes::RE_1080.is_match(raw_title)
+        {
+            return Some(DiscKind::BluRay);
+        }
+        return Some(DiscKind::Image);
+    }
+    None
 }
 
 pub fn parse_release(raw_title: &str, is_series: bool) -> ParsedRelease {
@@ -124,6 +163,7 @@ pub fn parse_release(raw_title: &str, is_series: bool) -> ParsedRelease {
         })
         .or_else(|| regexes::RE_HDR10.is_match(raw_title).then_some(10));
     let is_cam = regexes::RE_CAM.is_match(raw_title);
+    let disc_kind = detect_disc_kind(raw_title);
 
     let group = regexes::RE_GROUP
         .captures(raw_title)
@@ -171,6 +211,7 @@ pub fn parse_release(raw_title: &str, is_series: bool) -> ParsedRelease {
         hdr,
         bit_depth,
         is_cam,
+        disc_kind,
         group,
         season,
         episode,
@@ -268,4 +309,97 @@ pub(super) fn detect_languages(title: &str) -> Vec<String> {
         langs.push("English".to_string());
     }
     langs
+}
+
+#[cfg(test)]
+mod disc_tests {
+    use crate::release::{
+        format_video_card, parse_release, score_release, CardOptions, DeviceProfile, DiscKind,
+        ScoreInput,
+    };
+
+    #[test]
+    fn detects_disc_releases_and_avoids_false_positives() {
+        let cases: &[(&str, Option<DiscKind>)] = &[
+            (
+                "Movie.2024.1080p.COMPLETE.BLURAY-GRP",
+                Some(DiscKind::BluRay),
+            ),
+            ("Movie.2024.2160p.UHD.BDMV.HEVC-GRP", Some(DiscKind::BluRay)),
+            ("Movie.2024.1080p.BR-DISK-GRP", Some(DiscKind::BluRay)),
+            ("Movie.2024.1080p.BD50-GRP", Some(DiscKind::BluRay)),
+            ("Movie.2024.1080p.BluRay.ISO", Some(DiscKind::BluRay)),
+            ("Movie.2024.DVD9.NTSC.VIDEO_TS-GRP", Some(DiscKind::Dvd)),
+            ("Movie.2024.COMPLETE.PAL.DVD-GRP", Some(DiscKind::Dvd)),
+            ("Movie.2024.DVD5.DVDR-GRP", Some(DiscKind::Dvd)),
+            ("Movie.2024.DVD.iso", Some(DiscKind::Dvd)),
+            ("Movie.2024.disc.img", Some(DiscKind::Image)),
+            ("Movie.2024.image.bin", Some(DiscKind::Image)),
+            // Normal releases must NOT be flagged as disc images.
+            ("Movie.2024.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1-GRP", None),
+            ("Movie.2024.1080p.BluRay.x264-GRP", None),
+            ("Movie.2024.DVDRip.x264-GRP", None),
+            ("Movie.2024.BDRip.x264-GRP", None),
+            ("The.Isolation.2024.1080p.WEB-DL.DDP5.1.H.264-GRP", None),
+        ];
+
+        for (title, expected) in cases {
+            let parsed = parse_release(title, false);
+            assert_eq!(parsed.disc_kind, *expected, "title: {title}");
+            assert_eq!(parsed.is_disc(), expected.is_some(), "title: {title}");
+        }
+    }
+
+    #[test]
+    fn ranks_disc_below_normal_and_dvd_lowest() {
+        let normal = parse_release("Movie.2024.1080p.BluRay.x264.AC3-GRP", false);
+        let bd_disc = parse_release("Movie.2024.1080p.COMPLETE.BLURAY-GRP", false);
+        let dvd_disc = parse_release("Movie.2024.DVD9.VIDEO_TS-GRP", false);
+
+        for profile in [DeviceProfile::Default, DeviceProfile::Roku] {
+            let s_norm = score_release(
+                profile,
+                &ScoreInput {
+                    parsed: &normal,
+                    verified: false,
+                    pending_failure: false,
+                },
+            );
+            let s_bd = score_release(
+                profile,
+                &ScoreInput {
+                    parsed: &bd_disc,
+                    verified: false,
+                    pending_failure: false,
+                },
+            );
+            let s_dvd = score_release(
+                profile,
+                &ScoreInput {
+                    parsed: &dvd_disc,
+                    verified: false,
+                    pending_failure: false,
+                },
+            );
+            assert!(
+                s_norm > s_bd && s_bd > s_dvd,
+                "profile {profile:?}: normal={s_norm} bd={s_bd} dvd={s_dvd}"
+            );
+        }
+    }
+
+    #[test]
+    fn formats_disc_image_label_in_card() {
+        let bd = parse_release("Movie.2024.1080p.COMPLETE.BLURAY-GRP", false);
+        let normal = parse_release("Movie.2024.1080p.BluRay.x264-GRP", false);
+        let opts = CardOptions {
+            size_gb: "35.0",
+            source: "NZBGeek",
+            age_days: Some(2),
+            grabs: Some(5),
+            is_complete: Some(true),
+        };
+        assert!(format_video_card(&bd, &opts).contains("Disc image"));
+        assert!(!format_video_card(&normal, &opts).contains("Disc image"));
+    }
 }

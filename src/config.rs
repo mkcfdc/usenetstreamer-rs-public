@@ -155,6 +155,16 @@ impl Config {
         ) == "true"
     }
 
+    /// Default = false (show disc releases labeled "Disc image" and ranked below normal releases).
+    /// When true, hide full-disc releases (ISO, IMG, BDMV, VIDEO_TS, DVD5/DVD9, etc.).
+    pub fn hide_disc_releases(&self) -> bool {
+        self.db.get_or_set_setting(
+            "HIDE_DISC_RELEASES",
+            "false",
+            "Hide full-disc releases (ISO/IMG/BDMV/VIDEO_TS) from stream results",
+        ) == "true"
+    }
+
     pub fn search_provider(&self) -> SearchProvider {
         if !self.nzbhydra_url().is_empty() && !self.nzbhydra_api_key().is_empty() {
             SearchProvider::Hydra

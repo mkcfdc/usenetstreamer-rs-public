@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## 2027-01-01
 
 ### Added
+- Disc-image release detection (ISO, IMG, BIN, BDMV, COMPLETE.BLURAY, BR-DISK, BD25/50/66/100, VIDEO_TS, DVD5/DVD9, DVDR): disc releases are labeled `Disc image` in the stream title and card, ranked below normal releases (with DVD discs lowest since they require transcoding), and can be hidden with `HIDE_DISC_RELEASES=true` (default `false`).
 - HDR10 alternate streams for Dolby Vision releases: the default device profile adds an **HDR10 (DV removed)** entry next to each original, except for Dolby Vision profile 5 and the Roku profile. Configured with `HDR10_SERVER_URL` (`off` disables it).
 - Compatibility ranking and a Roku device profile. Releases without Dolby Vision rank first, confirmed ⚡ releases get a bonus, and CAM releases are ranked lower.
 - Indexer API search limits with `INDEXER_API_DAILY_LIMITS` and `INDEXER_API_USER_RESERVE`.

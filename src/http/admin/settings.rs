@@ -33,6 +33,7 @@ pub async fn get_config(State(state): State<Arc<AppState>>) -> Response {
         "NZB_CHECK_URL": state.cfg.nzb_check_url(),
         "NZB_CHECK_API_KEY": mask_secret(&state.cfg.nzb_check_api_key()),
         "OFFICIAL_SERVER_COMPAT": state.cfg.official_server_compat(),
+        "HIDE_DISC_RELEASES": state.cfg.hide_disc_releases(),
         "HTTPS_PORT": state.db.get_or_set_setting("HTTPS_PORT", "7443", "Add-on configuration"),
         "HTTPS_DISABLED": state.db.get_or_set_setting("HTTPS_DISABLED", "false", "Add-on configuration"),
         "HTTPS_TLS_CERT": state.db.get_or_set_setting("HTTPS_TLS_CERT", "", "Add-on configuration"),

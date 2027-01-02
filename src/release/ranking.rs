@@ -1,6 +1,6 @@
 //! Device-aware compatibility ranking and fixed scoring table.
 
-use super::{resolution_rank, ParsedRelease};
+use super::{resolution_rank, DiscKind, ParsedRelease};
 use axum::http::HeaderMap;
 use serde_json::{json, Value};
 
@@ -115,6 +115,8 @@ pub const SCORE_VERIFIED: i32 = 150;
 pub const SCORE_NON_DV: i32 = 0;
 pub const SCORE_DV_WITH_HDR: i32 = -300;
 pub const SCORE_DV_ONLY: i32 = -1000;
+pub const SCORE_DISC_BLURAY: i32 = -1200;
+pub const SCORE_DISC_DVD: i32 = -1800;
 pub const SCORE_CAM: i32 = -2000;
 pub const SCORE_PENDING_FAILURE: i32 = -5000;
 
@@ -163,6 +165,12 @@ pub fn score_release(profile: DeviceProfile, input: &ScoreInput<'_>) -> i32 {
 
     if input.verified {
         score += SCORE_VERIFIED;
+    }
+
+    match p.disc_kind {
+        Some(DiscKind::Dvd) => score += SCORE_DISC_DVD,
+        Some(DiscKind::BluRay | DiscKind::Image) => score += SCORE_DISC_BLURAY,
+        None => {}
     }
 
     if p.is_cam {
@@ -225,6 +233,8 @@ pub fn ranking_table_json() -> Value {
             { "rule": "Non-DV (SDR / HDR10 / HDR10+ / HLG)", "score": SCORE_NON_DV, "profiles": "all" },
             { "rule": "Dolby Vision with HDR fallback (DV HDR)", "score": SCORE_DV_WITH_HDR, "profiles": "all" },
             { "rule": "Dolby Vision only (no HDR fallback)", "score": SCORE_DV_ONLY, "profiles": "all" },
+            { "rule": "Disc image (Blu-ray / ISO / IMG)", "score": SCORE_DISC_BLURAY, "profiles": "all" },
+            { "rule": "Disc image (DVD — transcode required)", "score": SCORE_DISC_DVD, "profiles": "all" },
             { "rule": "CAM / TeleSync / TeleCine / Screener", "score": SCORE_CAM, "profiles": "all" },
             { "rule": "Previously failed (pending recheck)", "score": SCORE_PENDING_FAILURE, "profiles": "all" },
             { "rule": "Source bonus (REMUX / BluRay / WEB-DL / WEBRip)", "score": "+20 / +15 / +10 / +5", "profiles": "all" },

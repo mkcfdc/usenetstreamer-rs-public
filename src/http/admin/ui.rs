@@ -22,6 +22,7 @@ pub(super) const CONFIG_KEYS: &[(&str, bool)] = &[
     ("NZB_CHECK_URL", false),
     ("NZB_CHECK_API_KEY", true),
     ("OFFICIAL_SERVER_COMPAT", false),
+    ("HIDE_DISC_RELEASES", false),
     ("HTTPS_PORT", false),
     ("HTTPS_DISABLED", false),
     ("HTTPS_TLS_CERT", false),

@@ -128,6 +128,7 @@ Settings come from environment variables first, then from the SQLite database (e
 | `HDR10_SERVER_URL` | deployment-specific built-in address (set explicitly for your server) | Streaming server address reachable by players, used for HDR10 alternate streams. Set to `off` to disable these entries. |
 | `PLAYBACK_MODE` | `redirect` (`proxy` in the Compose file) | `redirect` or `proxy` |
 | `OFFICIAL_SERVER_COMPAT` | `false` | `true` enables the experimental official-server compatibility mode |
+| `HIDE_DISC_RELEASES` | `false` | `true` hides full-disc releases (ISO, IMG, BIN, BDMV, VIDEO_TS, DVD5/DVD9, COMPLETE.BLURAY, BR-DISK). When `false`, disc releases are shown labeled `Disc image` and ranked below normal releases (DVD lowest). |
 | `ADDON_ID` | `com.usenet.streamer` | Manifest ID, e.g. to run a second instance side by side |
 | `ADDON_NAME` | `UsenetStreamer` | Manifest name |
 | `TMDB_API_KEY` | *(empty)* | Optional TMDB key for metadata when Cinemeta has no match |

@@ -135,6 +135,9 @@ pub fn format_video_card(parsed: &ParsedRelease, opts: &CardOptions<'_>) -> Stri
     if let Some(ref vc) = parsed.video_codec {
         part(&mut out, &mut line, "🎞️ ", vc);
     }
+    if parsed.is_disc() {
+        part(&mut out, &mut line, "💿 ", "Disc image");
+    }
 
     line = false;
     if let Some(ref ac) = parsed.audio_codec {
@@ -238,6 +241,9 @@ $(pub static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($pattern).unwr
     RE_HDTV = r"(?i)\bhdtv\b";
     RE_XVID = r"(?i)\bxvid\b";
     RE_BDRIP = r"(?i)\b(bdrip|brrip)\b";
+    RE_DISC_DVD = r"(?i)\b(?:VIDEO[._\s-]?TS|DVD[.\s_-]?R|MDVDR|DVD[59]|(?:COMPLETE|FULL)[.\s_-]+(?:(?:NTSC|PAL)[.\s_-]+)?DVD|DVD[.\s_-]?ISO)\b";
+    RE_DISC_BD = r"(?i)\b(?:BDMV|BR[.\s_-]?DISK|BD[.\s_-]?ISO|BDISO|BD(?:25|50|66|100)|(?:COMPLETE|FULL)[.\s_-]+(?:UHD[.\s_-]+|M)?(?:BLU[.\s_-]?RAY|BD)|(?:UHD[.\s_-]+)?(?:BLU[.\s_-]?RAY|BD)[.\s_-]+ISO)\b";
+    RE_DISC_IMG = r"(?i)(?:\.(?:iso|img|bin)\b|[.\s_\-\(\[]ISO(?:$|[.\s_\-\)\]]))";
     RE_TOK = r"[A-Za-z]+";
     RE_GUID = r"[?&]guid=([^&]+)";
     RE_LAST = r"/([^/?#]+)$";

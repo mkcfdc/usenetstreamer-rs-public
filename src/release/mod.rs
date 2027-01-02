@@ -10,8 +10,8 @@ pub use format::{
     resolution_rank, CardOptions,
 };
 pub(crate) use parser::detect_resolution;
-pub use parser::{parse_release, parse_requested_id, ParsedRelease, RequestedEpisode};
+pub use parser::{parse_release, parse_requested_id, DiscKind, ParsedRelease, RequestedEpisode};
 pub use ranking::{
     detect_device_profile, hdr_tier, ranking_table_json, resolution_rank_for_profile,
-    score_release, DeviceProfile, HdrTier, ScoreInput,
+    score_release, DeviceProfile, HdrTier, ScoreInput, SCORE_DISC_BLURAY, SCORE_DISC_DVD,
 };

@@ -176,6 +176,7 @@ pub async fn stream_handler(
     }
 
     let is_series = media_type == "series";
+    let hide_disc = state.cfg.hide_disc_releases();
     let mut grouped: HashMap<&'static str, Vec<RankedCandidate>> = HashMap::new();
 
     for (r, guid) in valid {
@@ -243,6 +244,9 @@ pub async fn stream_handler(
         // Parse once before selection so compatibility scoring, checks, and prewarm share it.
         let detected = crate::release::detect_resolution(&chosen_result.title);
         let parsed = parse_release(&chosen_result.title, is_series);
+        if hide_disc && parsed.is_disc() {
+            continue;
+        }
         let verified = bad_label.is_none()
             && (ready || avail.as_deref() == Some(crate::availability::AVAIL_OK));
         let score = score_release(
@@ -506,11 +510,19 @@ pub async fn stream_handler(
             name: {
                 let icon = resolution_icon(&cand.parsed.resolution);
                 let label = resolution_label(&cand.parsed.resolution);
-                let mut name = String::with_capacity(icon.len() + marker.len() + label.len() + 1);
+                let disc_tag = if cand.parsed.is_disc() {
+                    " · Disc image"
+                } else {
+                    ""
+                };
+                let mut name = String::with_capacity(
+                    icon.len() + marker.len() + label.len() + disc_tag.len() + 1,
+                );
                 name.push_str(icon);
                 name.push(' ');
                 name.push_str(marker);
                 name.push_str(&label);
+                name.push_str(disc_tag);
                 name
             },
             description: card,
